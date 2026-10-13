@@ -87,8 +87,8 @@ class CliTests(unittest.TestCase):
                 return {"success": True, "commands": []}
 
         FakeTransport.instances = []
-        with tempfile.TemporaryDirectory() as directory, patch("unreal_harness.cli.OpenAICompatiblePlanner", Planner):
-            code = main(["ask", "--project", directory, "--model", "test", "spawn actor"], transport_factory=VerifyingTransport)
+        with tempfile.TemporaryDirectory() as directory, patch("unreal_harness.cli.OpenAICompatiblePlanner", Planner), patch("unreal_harness.cli.inspect_project", return_value=(Path(directory), [])):
+            code = main(["ask", "--single-pass", "--project", directory, "--model", "test", "spawn actor"], transport_factory=VerifyingTransport)
         self.assertEqual(code, 0)
         self.assertEqual(len(FakeTransport.instances[0].documents), 4)
         self.assertEqual(FakeTransport.instances[0].documents[-1]["commands"][0]["action"], "level.inspect")

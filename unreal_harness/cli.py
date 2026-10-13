@@ -5,12 +5,17 @@ import argparse
 import json
 import sys
 import uuid
+import math
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .agent import AgentRun
+from .task_agent import TaskAgent
+from .hooks import Hooks
+from .task_store import list_tasks, load_task
 from .execution import FileExecutionTransport
-from .providers import OpenAICompatiblePlanner, ProviderError
+from .providers import OpenAICompatiblePlanner, ProviderError, list_models
+from .health import diagnose, summarize, inspect_project
 
 def _json_value(value: str) -> Any:
     try:
@@ -21,9 +26,19 @@ def _json_value(value: str) -> Any:
 
 def _vector(value: str) -> list[float]:
     parsed = _json_value(value)
-    if not isinstance(parsed, list) or len(parsed) != 3 or not all(isinstance(x, (int, float)) for x in parsed):
+    if not isinstance(parsed, list) or len(parsed) != 3 or not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in parsed):
         raise argparse.ArgumentTypeError("vector must be a JSON array of three numbers")
     return parsed
+
+
+def _positive_timeout(value):
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("timeout must be a finite positive number") from exc
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("timeout must be a finite positive number")
+    return number
 
 
 def _command(action: str, arguments: dict[str, Any], ident: str) -> dict[str, Any]:
@@ -35,7 +50,7 @@ def build_document(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "run-json":
         path = Path(args.document)
         try:
-            document = json.loads(path.read_text(encoding="utf-8"))
+            document = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError("cannot read JSON document {}: {}".format(path, exc)) from exc
         if not isinstance(document, dict) or not isinstance(document.get("commands"), list):
@@ -80,15 +95,24 @@ def build_document(args: argparse.Namespace) -> dict[str, Any]:
 
 def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--project", required=True, help="Unreal project root or .uproject path")
-    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--timeout", type=_positive_timeout, default=30.0)
 
 
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m unreal_harness", description="Submit deterministic Unreal harness actions")
     sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("start", help="Open guided interactive CLI with saved settings")
+    p.add_argument("--project"); p.add_argument("--endpoint"); p.add_argument("--model")
+    p.add_argument("--no-editor", action="store_true"); p.add_argument("--setup", action="store_true")
     def command(name: str) -> argparse.ArgumentParser:
         child = sub.add_parser(name); _common(child); return child
     command("capabilities")
+    p = command("doctor"); p.set_defaults(timeout=5.0)
+    p.add_argument("--offline", action="store_true"); p.add_argument("--json", action="store_true")
+    p.add_argument("--endpoint"); p.add_argument("--model"); p.add_argument("--api-key")
+    p = sub.add_parser("models", help="List model IDs without generating a plan")
+    p.add_argument("--endpoint"); p.add_argument("--api-key"); p.add_argument("--json", action="store_true")
+    p.add_argument("--timeout", type=_positive_timeout, default=5.0)
     p = command("inspect-level"); p.add_argument("--query"); p.add_argument("--class", dest="class_name"); p.add_argument("--selected-only", action="store_true"); p.add_argument("--limit", type=int, default=200)
     p = command("list-assets"); p.add_argument("--path", default="/Game"); p.add_argument("--recursive", action=argparse.BooleanOptionalAction, default=True); p.add_argument("--query"); p.add_argument("--class", dest="asset_class"); p.add_argument("--limit", type=int, default=200); p.add_argument("--offset", type=int, default=0)
     p = command("spawn-actor"); p.add_argument("--level", default="current"); p.add_argument("--class", dest="actor_class", required=True); p.add_argument("--actor-label"); p.add_argument("--location", type=_vector, required=True); p.add_argument("--rotation", type=_vector); p.add_argument("--scale", type=_vector); p.add_argument("--save", action="store_true")
@@ -96,7 +120,26 @@ def make_parser() -> argparse.ArgumentParser:
     p = command("create-material"); p.add_argument("--folder", required=True); p.add_argument("--name", required=True); p.add_argument("--base-color", type=_json_value, default=[1.0, 1.0, 1.0, 1.0]); p.add_argument("--metallic", type=float, default=0.0); p.add_argument("--roughness", type=float, default=0.5); p.add_argument("--save", action="store_true")
     p = command("set-property"); p.add_argument("--actor-label", required=True); p.add_argument("--property", required=True); p.add_argument("--value", type=_json_value, required=True); p.add_argument("--save", action="store_true")
     p = command("run-json"); p.add_argument("document")
-    p = command("ask"); p.add_argument("task"); p.add_argument("--model"); p.add_argument("--endpoint"); p.add_argument("--api-key"); p.add_argument("--preview", action="store_true", help="validate and show the plan without executing mutations")
+    for name in ("ask", "resume", "chat"):
+        p = command(name)
+        if name == "ask":
+            p.add_argument("--preview", action="store_true", help="Validate a single-pass plan without executing it")
+        if name != "chat":
+            p.add_argument("task" if name == "ask" else "task_id")
+        p.add_argument("--model"); p.add_argument("--endpoint"); p.add_argument("--api-key")
+        p.add_argument("--json", action="store_true", help="Print full machine-readable report instead of a summary")
+        p.add_argument("--read-only", action="store_true", help="Forbid any mutation or save in the generated plan")
+        p.add_argument("--verify-json", help="Read-only verification document for tasks without automatic read-back")
+        p.add_argument("--max-corrections", type=int, default=2, choices=range(3))
+        p.add_argument("--llm-timeout", type=_positive_timeout, default=120.0, help="Timeout for each model request, separate from Unreal response timeout")
+        p.add_argument("--max-steps", type=int, choices=range(2, 31), default=8)
+        p.add_argument("--max-commands", type=int, choices=range(1, 201), default=80)
+        p.add_argument("--task-timeout", type=_positive_timeout, default=300.0)
+        p.add_argument("--hooks", help="Explicit path to a local lifecycle hook configuration")
+        p.add_argument("--single-pass", action="store_true", help="Use the original single-plan workflow")
+        if name in {"ask", "chat"}:
+            p.add_argument("--session", help="Task ID providing context for a new request")
+    p = command("tasks"); p.add_argument("--task-id"); p.add_argument("--json", action="store_true")
     return parser
 
 
@@ -117,7 +160,6 @@ def _ask_clarification(clarification: dict[str, Any]) -> bool:
     clarification["answer"] = answer
     return True
 
-
 def _confirm_high_risk(summary: dict[str, Any]) -> bool:
     if not sys.stdin.isatty():
         return False
@@ -128,46 +170,166 @@ def _confirm_high_risk(summary: dict[str, Any]) -> bool:
         return input("Execute these actions? [y/N] ").strip().lower() in {"y", "yes"}
     except EOFError:
         return False
-def _human_summary(result: dict[str, Any]) -> str:
-    if result.get("success"):
-        phase = result.get("phase", "complete")
-        if result.get("read_only"):
-            return "Success: read-only plan validated (no mutation or save)."
-        if phase == "preview":
-            return "Preview ready; no mutation executed."
-        return "Success: {} phase completed.".format(phase)
-    parts = ["Failed"]
-    if result.get("phase"):
-        parts.append("during {}".format(result["phase"]))
-    if result.get("failed_command"):
-        parts.append("command {}".format(result["failed_command"]))
-    if result.get("partial_changes") or result.get("changed_objects"):
-        parts.append("partial changes may have occurred")
-    if result.get("audit_path"):
-        parts.append("audit: {}".format(result["audit_path"]))
-    return " ".join(parts) + "."
 
-def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., Any] = FileExecutionTransport) -> int:
+
+def _human_summary(result: dict[str, Any]) -> str:
+    runtime = result.get("result", result)
+    lines = []
+    if result.get("success"):
+        lines.append("Preview ready; no mutation executed." if result.get("phase") == "preview" else "Success: Unreal state read." if result.get("read_only") else
+                     "Success: execution and read-back completed." if result.get("phase") == "verify" else "Success: execution completed.")
+        if result.get("phase") == "preview":
+            lines.append(json.dumps(result.get("document", result.get("plan")), ensure_ascii=False, indent=2))
+    else:
+        lines.append("Failed during {}.".format(result.get("phase", "execution")))
+        error = result.get("error")
+        if not error:
+            failed = next((c for c in runtime.get("commands", []) if not c.get("success", True)), None)
+            if failed:
+                error = "{} ({}): {}".format(failed.get("id"), failed.get("action"), failed.get("error"))
+            elif runtime.get("errors"):
+                error = runtime["errors"][0].get("message")
+        if error:
+            lines.append(str(error))
+        if result.get("execution_succeeded"):
+            lines.append("Changes executed, but verification is incomplete or failed.")
+    for command in runtime.get("commands", []):
+        if not command.get("success") or command.get("skipped"):
+            continue
+        data = command.get("data", {})
+        if result.get("read_only"):
+            lines.append(str(command.get("action", "Read result")) + ":\n" + json.dumps(data, ensure_ascii=False, indent=2))
+            continue
+        path = data.get("asset_path", data.get("path"))
+        if path:
+            lines.append("{}: {}".format(command["action"], path))
+        if "total" in data:
+            lines.append("{}: {} found{}".format(command["action"], data["total"], " (output truncated)" if data.get("truncated") else ""))
+        for actor in data.get("actors", []):
+            lines.append("{}: location {}".format(actor.get("label", actor.get("name")), actor.get("location")))
+    if result.get("task_id"):
+        lines.append("Task ID: " + result["task_id"])
+    changed = result.get("changed_objects", runtime.get("changed_objects", []))
+    if changed:
+        lines.append("Changed objects: " + ", ".join(changed))
+        if not result.get("success"):
+            lines.append("Review these objects before retrying.")
+    if result.get("audit_path", runtime.get("audit_path")):
+        lines.append("Audit: " + result.get("audit_path", runtime.get("audit_path")))
+    for item in result.get("acceptance", []):
+        lines.append("{}: {}".format("PASS" if item["success"] else "FAIL", item["description"]))
+    return "\n".join(lines)
+
+
+def _chat(args, agent, verification):
+    session = args.session
+    print("Harness chat. Type a prompt; /new clears context, /tasks lists tasks, /resume ID continues one, /exit quits.")
+    while True:
+        try:
+            task = input("harness> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("Chat closed.")
+            return 0
+        if not task:
+            continue
+        if task == "/exit":
+            return 0
+        if task == "/new":
+            session = None
+            print("Next prompt starts a new task.")
+            continue
+        if task == "/tasks":
+            print(json.dumps(list_tasks(args.project), ensure_ascii=False, indent=2))
+            continue
+        if task.startswith("/") and not task.startswith("/resume "):
+            print("Unknown chat command. Use /new, /tasks, /resume ID or /exit.")
+            continue
+        project, checks = inspect_project(args.project)
+        if any(check["status"] == "fail" for check in checks):
+            print(summarize({"success": False, "project": str(project), "checks": checks, "offline": True}))
+            continue
+        try:
+            if task.startswith("/resume "):
+                task_id = task.removeprefix("/resume ").strip()
+                if args.read_only and not load_task(args.project, task_id)["read_only"]:
+                    raise ValueError("Read-only chat cannot resume a task that permits mutations")
+                result = agent.resume(task_id)
+            else:
+                result = agent.run(task, read_only=args.read_only, verify=verification, session=session)
+        except KeyboardInterrupt:
+            print("Task interrupted. Review its checkpoint and pending request before continuing.")
+            return 130
+        except (ValueError, OSError, RuntimeError) as exc:
+            print("Failed: " + str(exc))
+            continue
+        print(_human_summary(result))
+        if result.get("audit_path"):
+            session = result["task_id"]
+
+
+def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., Any] = FileExecutionTransport, result_callback=None, progress_callback=None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if not arguments or arguments[0] == "start":
+        from .interactive import launch
+        return launch(arguments[1:] if arguments else [], cli_main=lambda values, **kwargs: main(values, transport_factory=transport_factory, **kwargs))
     parser = make_parser()
     try:
-        args = parser.parse_args(argv)
-        if args.command == "ask":
-            project = Path(args.project).expanduser()
-            if project.suffix.lower() == ".uproject":
-                project = project.parent
+        args = parser.parse_args(arguments)
+        if args.command == "models":
+            models = list_models(endpoint=args.endpoint, api_key=args.api_key, timeout=args.timeout)
+            print(json.dumps({"models": models}, ensure_ascii=False) if args.json else "\n".join(models) or "No models listed by server")
+            return 0
+        if args.command == "doctor":
+            report = diagnose(args.project, offline=args.offline, endpoint=args.endpoint, model=args.model,
+                              api_key=args.api_key, timeout=args.timeout, transport_factory=transport_factory)
+            print(json.dumps(report, ensure_ascii=False) if args.json else summarize(report))
+            return 0 if report["success"] else 1
+        if args.command == "tasks":
+            result = load_task(args.project, args.task_id) if args.task_id else list_tasks(args.project)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.command in {"ask", "resume", "chat"}:
+            if getattr(args, "preview", False):
+                args.single_pass = True
+            if args.command == "chat" and (args.single_pass or args.json):
+                raise ValueError("Interactive chat requires the task agent and human-readable output")
+            if args.command == "resume" and (args.single_pass or args.read_only or args.verify_json):
+                raise ValueError("Resume preserves stored settings; --single-pass, --read-only and --verify-json cannot override them")
+            if args.command == "ask" and args.single_pass and args.session:
+                raise ValueError("--session requires the task agent")
+            if args.single_pass and args.hooks:
+                raise ValueError("--hooks requires the task agent")
+            hooks = Hooks.from_file(args.hooks) if args.hooks else None
+            project, checks = inspect_project(args.project)
+            if any(check["status"] == "fail" for check in checks):
+                report = {"success": False, "phase": "preflight", "project": str(project), "checks": checks, "offline": True}
+                print(json.dumps(report, ensure_ascii=False) if args.json else summarize(report))
+                return 1
             transport = transport_factory(project, timeout=args.timeout)
-            planner = OpenAICompatiblePlanner(endpoint=args.endpoint, model=args.model, api_key=args.api_key, timeout=args.timeout)
-            task = args.task
-            for _ in range(5):
-                result = AgentRun(transport, planner).run(task, preview=args.preview, approve=_confirm_high_risk)
-                if result.get("phase") != "clarification":
-                    break
-                clarification = result["clarification"]
-                if not _ask_clarification(clarification):
-                    break
-                task = clarification["task"] + "\nUser clarification: " + clarification["answer"]
-            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-            print(_human_summary(result), file=sys.stderr)
+            planner = OpenAICompatiblePlanner(endpoint=args.endpoint, model=args.model, api_key=args.api_key, timeout=args.llm_timeout, max_corrections=args.max_corrections)
+            verification = json.loads(Path(args.verify_json).read_text(encoding="utf-8-sig")) if args.verify_json else None
+            agent = AgentRun(transport, planner) if args.single_pass else TaskAgent(transport, planner,
+                    max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout, hooks=hooks, progress_callback=progress_callback)
+            if args.command == "chat":
+                return _chat(args, agent, verification)
+            if args.command == "resume":
+                result = agent.resume(args.task_id)
+            elif args.session:
+                result = agent.run(args.task, read_only=args.read_only, verify=verification, session=args.session)
+            else:
+                if args.single_pass:
+                    task = args.task
+                    for _ in range(5):
+                        result = agent.run(task, read_only=args.read_only, verify=verification,
+                                           preview=getattr(args, "preview", False), approve=_confirm_high_risk)
+                        if result.get("phase") != "clarification" or not result.get("clarification") or not _ask_clarification(result["clarification"]):
+                            break
+                        task += "\nUser clarification: " + result["clarification"]["answer"]
+                else:
+                    result = agent.run(args.task, read_only=args.read_only, verify=verification)
+            if result_callback:
+                result_callback(result)
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True) if args.json else _human_summary(result))
             return 0 if result.get("success") else 1
         document = build_document(args)
         project = Path(args.project).expanduser()
@@ -179,6 +341,9 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
         print(_human_summary(result), file=sys.stderr)
         return 0 if result.get("success", False) else 1
     except (ValueError, OSError, TypeError, RuntimeError) as exc:
+        if 'args' in locals() and getattr(args, "json", False):
+            print(json.dumps({"success": False, "phase": "configuration_or_transport", "error": str(exc)}, ensure_ascii=False))
+            return 2
         print("error: {}".format(exc), file=sys.stderr)
         return 2
 
