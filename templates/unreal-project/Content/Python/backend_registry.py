@@ -94,6 +94,12 @@ class BackendRegistry:
             "capabilities": list(adapter["capabilities"]),
             "enabled": adapter.get("enabled", True) is True,
             "dependency": adapter.get("dependency"),
+            "operations": {name: {"access": "write" if name == "mutate" else "read",
+                                   "available": adapter.get("enabled", True) is True and not (isinstance(adapter.get("dependency"), dict) and adapter["dependency"].get("available") is False),
+                                   "arguments_schema": {"type": "object"},
+                                   "payload_contract": "Opaque adapter-specific fields; this object schema is only the registry envelope, not a full payload contract.",
+                                   "limitations": "Adapter validates its declarative payload; no arbitrary code execution."}
+                           for name in sorted(adapter["operations"])},
         }
         if adapter.get("_explicit_lifecycle"):
             result["lifecycle"] = list(adapter["lifecycle"])

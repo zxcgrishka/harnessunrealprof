@@ -93,7 +93,7 @@ class ExecutorContractTests(unittest.TestCase):
         finish = {"status": "finish", "reason": "check outcome", "commands": []}
         def response(value):
             return {"choices": [{"message": {"content": json.dumps(value)}}]}
-        planner = OpenAICompatiblePlanner(model="test")
+        planner = OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="test")
         with patch.object(planner, "_select_actions", return_value={"content.list", "content.create_folder"}), patch.object(planner, "_request", side_effect=[response(research), response(preparation), response(create), response(finish)]):
             result = TaskAgent(Transport(), planner).run("create /Game/Loop")
         self.assertTrue(result["success"], result)
@@ -175,7 +175,7 @@ class ExecutorContractTests(unittest.TestCase):
         bad = {"commands": [{"id": "create", "action": "content.create_folder", "arguments": {}}]}
         def response(plan):
             return {"choices": [{"message": {"content": json.dumps(plan)}}]}
-        planner = OpenAICompatiblePlanner(model="test")
+        planner = OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="test")
         with patch.object(planner, "_request", side_effect=[response({"actions": ["content.create_folder"]}), response(bad), response(good)]):
             result = AgentRun(Transport(), planner).run("create folder")
         self.assertTrue(result["success"], result)
@@ -203,6 +203,37 @@ class ExecutorContractTests(unittest.TestCase):
                 else:
                     sys.modules["unreal"] = previous
             return json.loads((root / "result.json").read_text(encoding="utf-8"))
+
+    def test_asset_search_by_blueprint_ancestry_filters_before_pagination(self):
+        filters = []
+
+        def configure(unreal):
+            def find_blueprints(asset_filter):
+                filters.append(asset_filter)
+                class_path = types.SimpleNamespace(package_name='/Script/Engine', asset_name='Blueprint')
+                return [types.SimpleNamespace(package_name=f'/Game/Actors/{name}', asset_name=name,
+                        asset_class_path=class_path) for name in ('PawnZ', 'Other', 'PawnA')]
+
+            unreal.ARFilter = types.SimpleNamespace
+            unreal.TopLevelAssetPath = lambda package, name: (package, name)
+            unreal.AssetRegistryHelpers = types.SimpleNamespace(get_asset_registry=object,
+                                                               get_blueprint_assets=find_blueprints)
+
+        result = self.run_document({'format_version': '1.0', 'commands': [
+            {'id': 'search', 'action': 'asset.search', 'arguments': {
+                'path': '/Game/Actors', 'recursive': False, 'query': 'pawn', 'class': 'Blueprint',
+                'blueprint_parent': '/Script/Engine.Pawn', 'offset': 1, 'limit': 1}},
+        ]}, configure)
+
+        self.assertTrue(result['success'], result)
+        self.assertEqual(vars(filters[0]), {'package_paths': ['/Game/Actors'], 'recursive_paths': False,
+                                          'class_paths': [('/Script/Engine', 'Pawn')], 'recursive_classes': True})
+        data = result['commands'][0]['data']
+        self.assertEqual(data['total'], 2)
+        self.assertEqual([asset['path'] for asset in data['assets']], ['/Game/Actors/PawnZ.PawnZ'])
+        self.assertEqual(data['assets'][0]['class'], '/Script/Engine.Blueprint')
+        self.assertFalse(data['has_more'])
+        self.assertEqual(result['changed_objects'], [])
 
     def test_result_preserves_submitted_run_id(self):
         run_id = "smoke-run-123"

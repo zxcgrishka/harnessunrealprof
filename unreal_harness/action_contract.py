@@ -36,6 +36,7 @@ NUM = {"type": "number"}
 MAP = {"type": "object"}
 ANY = {}
 PATH = dict(STR, pattern=r"^/")
+READ_ASSET = dict(STR, pattern=r"^/(?:Game|Engine)(?:/|$)")
 GAME = dict(STR, pattern=r"^/Game(?:/|$)")
 NAME = dict(STR, pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
 MODE = {"type": "string", "enum": ["fail", "reuse", "update"]}
@@ -44,6 +45,9 @@ COLOR = arr(NUM, 4, 4)
 UNIT = dict(NUM, minimum=0, maximum=1)
 LIMIT = {"type": "integer", "minimum": 1, "maximum": 2000}
 OFFSET = {"type": "integer", "minimum": 0, "maximum": 1000000}
+CONDITION_SCHEMA = {'oneOf': [obj({'ref': STR}, ['ref']),
+                            *[obj({'ref': STR, field: schema}, ['ref', field])
+                              for field, schema in [('equals', ANY), ('not_equals', ANY), ('exists', BOOL)]]]}
 TRANSFORM = obj({"location": VECTOR, "rotation": VECTOR, "scale": VECTOR})
 ENDPOINT = obj({"node": STR, "pin": STR}, ["node", "pin"])
 CONFLICT = {"conflict_mode": MODE}
@@ -52,6 +56,8 @@ BLUEPRINT = {"blueprint": GAME}
 GRAPH = {**BLUEPRINT, "graph": STR}
 ACTOR = {"actor_name": STR, "actor_label": STR}
 ACTOR_CHOICE = [{"required": ["actor_name"]}, {"required": ["actor_label"]}]
+PRIMITIVE_ASSETS = {name.casefold(): '/Engine/BasicShapes/' + name + '.' + name
+                    for name in ('Cube', 'Sphere', 'Cylinder', 'Cone', 'Plane')}
 
 OPERATION_SCHEMAS = {
     "add_component": obj({"operation": {"const": "add_component"}, "component_type": PATH,
@@ -113,8 +119,10 @@ action("object.call", {"object": PATH, "function": STR, "arguments": MAP}, ["obj
        "Invoke only runtime-allowlisted functions discovered with object.describe_functions.")
 action("content.create_folder", {"path": GAME}, ["path"], True)
 action("content.list", {"path": GAME, "recursive": BOOL, "query": {"type": "string"}, "limit": LIMIT})
-action("asset.inspect", {"asset": GAME}, ["asset"], description="Inspect asset identity and exists_on_disk (package file existence; does not prove latest in-memory values were saved).")
-action("asset.search", {"path": GAME, "recursive": BOOL, "query": {"type": "string"}, "class": STR, "limit": LIMIT, "offset": OFFSET})
+action("asset.inspect", {"asset": READ_ASSET}, ["asset"], description="Inspect asset identity and exists_on_disk (package file existence; does not prove latest in-memory values were saved).")
+BLUEPRINT_PARENT = dict(STR, pattern=r"^/(?:Script|Game|Engine)/[^.'\s]+\.[^/.'\s]+$")
+action("asset.search", {"path": READ_ASSET, "recursive": BOOL, "query": {"type": "string"}, "class": STR,
+                        "blueprint_parent": BLUEPRINT_PARENT, "limit": LIMIT, "offset": OFFSET})
 action("asset.describe_types", {"limit": LIMIT, "offset": OFFSET})
 action("asset.create", {**CREATE, "class": PATH, "asset_class": PATH, "factory": PATH}, ["folder", "name"], True,
        anyOf=[{"required": ["class"]}, {"required": ["asset_class"]}, {"required": ["factory"]}])
@@ -149,12 +157,23 @@ action("blueprint.graph.remove_node", {**GRAPH, "node": STR, "node_id": STR}, ["
        anyOf=[{"required": ["node"]}, {"required": ["node_id"]}])
 action("blueprint.graph.disconnect", {**GRAPH, "from": ENDPOINT, "to": ENDPOINT, "all": BOOL, "node": STR, "pin": STR}, ["blueprint"], True,
        anyOf=[{"required": ["from", "to"]}, {"required": ["all", "node", "pin"], "properties": {"all": {"const": True}}}])
-action("level.inspect", {"query": {"type": "string"}, "class": PATH, "selected_only": BOOL,
+action("level.inspect", {"query": {"type": "string"}, "class": PATH, "selected_only": BOOL, "actor_path": PATH, "actor_label": STR,
        "limit": {"type": "integer", "minimum": 1, "maximum": 5000}},
        description="Read current-level actors, including name, label, class, path, location, rotation and scale. Filters are top-level arguments.",
        example={"class": "/Script/Engine.PlayerStart", "limit": 100})
-action("level.spawn_actor", {**ACTOR, "class": PATH, "level": STR, "transform": TRANSFORM}, ["class"], True)
+action("level.spawn_actor", {**ACTOR, "class": PATH, "asset": READ_ASSET, "level": STR, "transform": TRANSFORM}, [], True,
+       oneOf=[{"required": ["class"]}, {"required": ["asset"]}],
+       description="Place an actor in the current world: supply exactly one of class (native/Blueprint class) or asset (existing placeable mesh/Blueprint/etc). This places scene content, not a Content Browser asset. Inspect level, source and label conflicts first.",
+       example={"class": "/Script/Engine.Actor", "actor_label": "ExampleActor", "transform": {"location": [0, 0, 100]}})
+action('level.create_primitive', {'shape': {'type': 'string', 'enum': list(PRIMITIVE_ASSETS)},
+       'actor_label': STR, 'transform': TRANSFORM, 'color': COLOR, 'metallic': UNIT,
+       'roughness': UNIT, 'attach_to': STR}, ['shape', 'actor_label'], True,
+       description='Place built-in cube, sphere, cylinder, cone or plane geometry directly in the current level. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.',
+       example={'shape': 'cube', 'actor_label': 'ExampleBlock', 'transform': {'location': [0, 0, 100]}})
 action("level.set_actor_transform", {**ACTOR, "transform": TRANSFORM}, ["transform"], True, anyOf=ACTOR_CHOICE)
+action("level.delete_actor", {"actor_path": PATH, "confirmed": dict(BOOL, const=True)}, ["actor_path", "confirmed"], True,
+       description="Delete one loaded level actor by exact object path after explicit operator confirmation. Does not save.",
+       example={"actor_path": "/Game/Example.Example:PersistentLevel.ExampleActor", "confirmed": True})
 action("level.set_actor_property", {**ACTOR, "property": STR, "value": ANY}, ["property", "value"], True, anyOf=ACTOR_CHOICE)
 action("project.save", {"save_level": BOOL, "save_assets": BOOL}, mutates=True,
        description="Persist level/assets explicitly; do not add this to inspection tasks.")
@@ -164,6 +183,185 @@ action("backend.operation", {"backend": STR, "operation": {"enum": ["validate", 
        ["backend", "operation"], True)
 action("recipe.validate", {"recipe": MAP}, ["recipe"])
 action("recipe.execute", {"recipe": MAP}, ["recipe"], True)
+
+# Canonical semantics are installed with the runtime contract as well as the CLI.
+PURPOSES = {
+    "asset.create": "Create an asset with a discovered class or factory; inspect supported types first.",
+    "asset.describe_types": "Discover available asset types and factories before generic asset creation.",
+    "asset.duplicate": "Duplicate an existing asset to a new destination; inspect both paths first.",
+    "asset.save": "Save specified assets; use concrete discovered asset paths.",
+    "asset.search": "Find existing assets under /Game or read-only /Engine. Use blueprint_parent to find Blueprint assets by generated-class ancestry, including indirect descendants; class filters the asset type itself.",
+    "backend.capabilities": "List available backends and their capabilities.",
+    "backend.describe": "Read a backend's supported operations and schemas before calling it.",
+    "backend.operation": "Invoke a described backend operation; operation=mutate changes state.",
+    "blueprint.compile": "Compile a Blueprint and inspect compiler diagnostics; compilation alone does not verify gameplay.",
+    "blueprint.graph.add_node": "Add a described graph node; discover node kinds, functions and pins first.",
+    "blueprint.graph.connect": "Connect existing graph pins using exact inspected node/pin identifiers.",
+    "blueprint.graph.disconnect": "Disconnect an inspected graph connection.",
+    "blueprint.graph.inspect": "Inspect a Blueprint graph's current nodes, pins and connections.",
+    "blueprint.graph.remove_node": "Remove an existing graph node identified by inspection.",
+    "blueprint.graph.set_pin_value": "Set an inspected pin's default value using its actual type.",
+    "blueprint.inspect": "Inspect Blueprint identity, components, variables and available state.",
+    "content.create_folder": "Create a Content Browser directory under /Game; inspect whether it already exists.",
+    "content.list": "List assets/directories under a Content Browser path and check directory_exists.",
+    "graph.describe": "Discover the graph bridge capabilities for a Blueprint.",
+    "graph.describe_node": "Read the schema for a supported node kind before adding one.",
+    "graph.search_nodes": "Search available Blueprint node definitions; use returned identities instead of guessed function names.",
+    "level.set_actor_property": "Set a reflected property on an inspected actor; discover property names/types first.",
+    "level.set_actor_transform": "Change an identified actor's location, rotation or scale.",
+    "level.spawn_actor": "Place an actor in the world from exactly one existing class or placeable asset. Reuse content; asset factories are for creating Content Browser packages, not scene placement.",
+    "material.inspect": "Read a material's scalar/vector parameters for value verification.",
+    "material_instance.create": "Create a material instance with an inspected parent material.",
+    "material_instance.set_parameters": "Set named scalar/vector parameters exposed by the parent material.",
+    "object.describe": "Discover an object's reflected properties and types before reading or setting them.",
+    "object.describe_functions": "Discover runtime-allowlisted functions and argument schemas before object.call.",
+    "object.set": "Set discovered reflected editor properties; inspect current values and types first.",
+    "recipe.execute": "Execute a validated bounded recipe; it may mutate project state.",
+    "recipe.validate": "Validate a recipe without executing its changes.",
+    "system.capabilities": "Read runtime availability and supported action names; this is not project-state inspection.",
+}
+RESULTS = {
+    'level.create_primitive': 'Native actor identity, primitive, source asset/class and created/reused/updated flags. Verify the same actor and its geometry/transform with level.inspect.',
+    'system.capabilities': 'Runtime version, available action names and backend/graph availability.',
+    'system.describe_actions': 'Canonical argument schemas, mutation flags and examples for registered actions.',
+    'object.describe': 'Object identity and reflected editor property metadata; use it to select readable/writable properties.',
+    'object.describe_functions': 'Runtime-allowlisted functions and their argument metadata.',
+    'object.inspect': 'Exact object identity and requested reflected property values in properties.',
+    'object.set': 'Native confirmation of changed reflected properties; read them back with object.inspect.',
+    'object.call': 'Native allowlisted function result; return shape depends on discovered function.',
+    'content.list': 'path, directory_exists, assets, total, truncated. A truncated list does not prove absence.',
+    'content.create_folder': 'Directory path and created/reused flags.',
+    'asset.inspect': 'path, name, class, package, asset_class, exists_on_disk; absence produces an error.',
+    'asset.search': 'Paginated asset records with identity, total and truncation/offset information.',
+    'asset.describe_types': 'Paginated supported asset classes and factory identities.',
+    'asset.create': 'Created/reused asset identity; read back with asset.inspect.',
+    'asset.duplicate': 'Duplicated asset identity at the destination.',
+    'asset.save': 'Native confirmations of the assets/packages actually saved.',
+    'material.create': 'Created material asset_path; saves BaseColor, Metallic and Roughness parameters.',
+    'material.inspect': 'path, class and named scalar_parameters/vector_parameters/static_switch_parameters with values; parent for instances.',
+    'material_instance.create': 'Created material instance asset_path and parent relationship.',
+    'material_instance.set_parameters': 'Names of changed scalar/vector/static switch parameters and material_instance identity; saves the instance.',
+    'blueprint.create': 'Created Blueprint asset_path and parent class.',
+    'blueprint.inspect': 'Blueprint identity, components, variables and compile state exposed by the runtime.',
+    'blueprint.compile': 'Native compiler diagnostics/status; does not prove requested gameplay works.',
+    'blueprint.edit': 'Native results for declared component/variable operations; compile/save follow arguments.',
+    'level.inspect': 'actors with exact name, label, class, path, location, rotation, scale; total and truncated.',
+    'level.spawn_actor': 'Spawned actor identity and native state; verify its transform with level.inspect.',
+    'level.set_actor_transform': 'Native actor identity and transform mutation result.',
+    'level.set_actor_property': 'Native actor identity and reflected property mutation result.',
+    'project.save': 'Native level/assets save confirmations.',
+    'backend.capabilities': 'Registered backend names and availability.',
+    'backend.describe': 'The selected backend capabilities and operation payload contracts.',
+    'backend.operation': 'Result of the described backend operation; payload/result schemas are backend-specific.',
+    'recipe.validate': 'Expanded recipe validation result without native mutations.',
+    'recipe.execute': 'Per-command recipe outcomes and changed objects; partial/unknown outcomes require inspection.',
+}
+ACTOR_RESULT = obj({'name': STR, 'label': STR, 'class': PATH, 'path': PATH, 'primitive': {'enum': list(PRIMITIVE_ASSETS)},
+                    'location': VECTOR, 'rotation': VECTOR, 'scale': VECTOR, 'color': COLOR, 'attach_to': STR, 'hidden': BOOL,
+                    'static_mesh': READ_ASSET, 'bounds': obj({'origin': VECTOR, 'extent': VECTOR})})
+
+
+def PARAMETER_RESULT(value):
+    return obj({'name': STR, 'value': value})
+
+
+RESULT_SCHEMAS = {
+    'level.inspect': obj({'actors': arr(ACTOR_RESULT, 0, 5000), 'total': dict(NUM, minimum=0), 'truncated': BOOL}),
+    'content.list': obj({'path': GAME, 'directory_exists': BOOL, 'assets': arr(STR), 'total': dict(NUM, minimum=0), 'truncated': BOOL}),
+    'asset.inspect': obj({'path': PATH, 'name': STR, 'class': PATH, 'package': PATH, 'asset_class': ANY, 'exists_on_disk': {'anyOf': [BOOL, {'const': None}]}}),
+    'material.inspect': obj({'path': PATH, 'class': PATH, 'parent': ANY, 'expression_count': NUM,
+                             'scalar_parameters': arr(PARAMETER_RESULT(NUM)), 'vector_parameters': arr(PARAMETER_RESULT(COLOR)),
+                             'static_switch_parameters': arr(PARAMETER_RESULT(BOOL))}),
+    'object.inspect': obj({'object': PATH, 'class': PATH, 'properties': MAP, 'depth': NUM}),
+    'object.describe': obj({'object': PATH, 'class': PATH, 'properties': arr(obj({'name': STR})), 'truncated': BOOL}),
+    'blueprint.inspect': obj({'path': PATH, 'parent_class': ANY, 'generated_class': ANY, 'compile_status': STR,
+                              'components': arr(obj({'name': STR, 'class': PATH, 'relative_location': VECTOR,
+                                  'relative_rotation': VECTOR, 'relative_scale': VECTOR, 'materials': arr(ANY),
+                                  'static_mesh': ANY})), 'graphs': arr(ANY)}),
+}
+WORKFLOWS = {
+    'scene': {'purpose': 'Place, move or configure objects in the current level/map (сцена, карта, объекты уровня).',
+              'procedure': 'Inspect level actors/transforms/bounds. Use level.create_primitive for built-in geometry; it needs no asset discovery. Use level.spawn_actor for other existing placeable assets/classes. Verify exact identity, primitive/source mesh and transform. Bind every actor check to its label/name/path in the SAME contains predicate, never to an arbitrary array index.',
+              'avoid': 'Creating a new Content Browser package or discovering asset factories just to place existing content.'},
+    'assets': {'purpose': 'Create, duplicate or inspect reusable Content Browser packages (ассеты, ресурсы).',
+               'procedure': 'Search existing packages. Only for NEW package creation discover supported factories/types; create under /Game and verify identity/persistence.',
+               'avoid': 'Treating asset creation as placing an actor in a level. /Engine is read-only source content.'},
+    'materials': {'purpose': 'Create surface materials or edit material-instance parameters (материалы, параметры).',
+                  'procedure': 'Inspect current parameters and target identities, edit declared values, read them back; save only as required.', 'avoid': 'Assuming arbitrary parameter names or editing an actor instead of its material.'},
+    'blueprints': {'purpose': 'Create or edit reusable Blueprint classes/components (классы, компоненты).',
+                   'procedure': 'Find reusable Blueprint classes with asset.search using blueprint_parent and a known base class path. Inspect the selected Blueprint and its graph before depending on its behavior. Discover reflected component/property types, edit and compile; verify components and values.', 'avoid': 'Inferring gameplay behavior from an asset name, class ancestry, or successful compilation.'},
+    'graphs': {'purpose': 'Edit visual logic with native graph bridge (логика, графы).',
+               'procedure': 'Discover supported node kinds/functions, inspect graph and pins, edit, compile and verify connections.', 'avoid': 'Guessing pins, GUIDs or unavailable node types.'},
+    'reflection': {'purpose': 'Read or edit reflected properties/functions of an exact existing object.',
+                   'procedure': 'Discover object properties and allowlisted functions; read actual values, edit with concrete identity and verify.', 'avoid': 'Guessing properties or executing arbitrary functions/code.'},
+    'backends': {'purpose': 'Use registered adapter capabilities beyond direct tools.',
+                 'procedure': 'Read backend.capabilities and backend.describe; call only registered operations with actual payload contracts.', 'avoid': 'Assuming theoretical Unreal abilities are registered or permitted.'},
+    'content': {'purpose': 'Organize Content Browser directories.', 'procedure': 'Inspect directory, create if needed and read back directory_exists.', 'avoid': 'Confusing a Content Browser folder with a world location.'},
+}
+
+# Executable discovery dependencies belong to the tool contract, not user text.
+DISCOVERY = {
+    'level.create_primitive': ['level.inspect'],
+    'content.create_folder': ['content.list'],
+    'asset.create': ['asset.describe_types', 'content.list'], 'asset.duplicate': ['asset.inspect', 'content.list'],
+    'asset.save': ['asset.inspect'], 'blueprint.create': ['content.list'],
+    'blueprint.edit': ['asset.search', 'blueprint.inspect', 'object.describe'], 'blueprint.compile': ['blueprint.inspect'],
+    'level.spawn_actor': ['level.inspect', 'asset.search'], 'level.set_actor_transform': ['level.inspect'],
+    'level.set_actor_property': ['level.inspect', 'object.describe'], 'material.create': ['content.list'],
+    'material_instance.create': ['material.inspect'], 'material_instance.set_parameters': ['material.inspect'],
+    'object.set': ['object.describe', 'object.inspect'], 'object.call': ['object.describe_functions'],
+    'backend.operation': ['backend.capabilities', 'backend.describe'], 'backend.describe': ['backend.capabilities'],
+    'blueprint.graph.add_node': ['asset.search', 'blueprint.graph.inspect', 'graph.describe_node'],
+    'blueprint.graph.connect': ['blueprint.graph.inspect'], 'blueprint.graph.disconnect': ['blueprint.graph.inspect'],
+    'blueprint.graph.remove_node': ['blueprint.graph.inspect'], 'blueprint.graph.set_pin_value': ['blueprint.graph.inspect'],
+}
+DISCOVERY_PROBES = {
+    'blueprint.edit': [],
+    'blueprint.graph.add_node': [],
+    'level.spawn_actor': [{'action': 'level.inspect', 'arguments': {}},
+                          {'action': 'asset.search', 'arguments': {'path': '/Game', 'limit': 30}},
+                          {'action': 'asset.search', 'arguments': {'path': '/Engine/BasicShapes', 'limit': 50}}],
+}
+VERIFICATION_ACTIONS = {
+    'level.create_primitive': ['level.inspect'],
+    'content.create_folder': ['content.list'], 'asset.create': ['asset.inspect'],
+    'asset.duplicate': ['asset.inspect'], 'asset.save': ['asset.inspect'],
+    'material.create': ['material.inspect', 'asset.inspect'],
+    'material_instance.create': ['material.inspect', 'asset.inspect'],
+    'material_instance.set_parameters': ['material.inspect', 'asset.inspect'],
+    'blueprint.create': ['blueprint.inspect', 'asset.inspect'], 'blueprint.edit': ['blueprint.inspect'],
+    'blueprint.compile': ['blueprint.inspect'], 'level.spawn_actor': ['level.inspect', 'asset.inspect'],
+    'level.set_actor_transform': ['level.inspect'], 'level.set_actor_property': ['level.inspect', 'object.inspect'],
+    'object.set': ['object.inspect'], 'object.call': ['object.inspect', 'level.inspect'],
+    'level.delete_actor': ['level.inspect'], 'project.save': ['asset.inspect', 'level.inspect'], 'recipe.execute': ['level.inspect', 'asset.inspect'],
+    **{name: ['blueprint.graph.inspect', 'blueprint.inspect'] for name in ACTION_METADATA if name.startswith('blueprint.graph.') and ACTION_METADATA[name]['mutates']},
+}
+
+for _name, _meta in ACTION_METADATA.items():
+    _prefix = _name.split('.')[0]
+    _meta['workflow'] = ('graphs' if _prefix == 'graph' or _name.startswith('blueprint.graph.') else
+                         {'level': 'scene', 'asset': 'assets', 'material': 'materials', 'material_instance': 'materials',
+                          'blueprint': 'blueprints', 'object': 'reflection', 'backend': 'backends', 'content': 'content'}.get(_prefix))
+    _meta['discovery'] = DISCOVERY.get(_name, [])
+    _meta['verification_actions'] = VERIFICATION_ACTIONS.get(_name)
+    _meta['discovery_probes'] = copy.deepcopy(DISCOVERY_PROBES.get(_name,
+        [{'action': name, 'arguments': {}} for name in _meta['discovery'] if not ACTION_SCHEMAS[name].get('required')]))
+    _purpose = _meta['description'] or PURPOSES.get(_name, _name)
+    _meta['description'] = _purpose
+    _meta['result_schema'] = copy.deepcopy(RESULT_SCHEMAS.get(_name, {}))
+    _meta['usage'] = {
+        'purpose': _purpose,
+        'required_arguments': ACTION_SCHEMAS[_name]['required'],
+        'access': 'write' if _meta['mutates'] else 'read',
+        'prerequisites': ('Inspect level and label conflicts. Choose a declared shape; no class, asset path or factory discovery is needed.' if _name == 'level.create_primitive' else 'Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.'),
+        'limits': 'Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.',
+        'result': RESULTS.get(_name, 'Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.'),
+        'side_effects': 'May change project objects; save behavior follows the action contract.' if _meta['mutates'] else 'No project mutation.',
+        'permissions': ['project.write'] if _meta['mutates'] else ['project.read'],
+        'success': 'Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.',
+        'errors': ['Contract/argument validation failure', 'Unavailable runtime capability or dependency', 'Native execution failure; inspect partial changes', 'Unknown transport outcome; never replay'],
+    }
+
 
 def _sample(schema, key=""):
     if "const" in schema:
@@ -217,7 +415,8 @@ def describe_contract(actions=None):
 
 def is_mutating(command):
     if command.get("action") == "backend.operation":
-        return command.get("arguments", {}).get("operation") == "mutate"
+        operation = command.get("arguments", {}).get("operation")
+        return not isinstance(operation, str) or operation not in {"validate", "inspect", "diagnostics"}
     return command.get("action") in MUTATING_ACTIONS
 
 
@@ -240,6 +439,16 @@ def check(value, schema, path, allow_refs=True, depth=0):
         raise ActionValidationError(path + ": nesting limit exceeded", "invalid_arguments")
     if allow_refs and isinstance(value, dict) and set(value) == {"$ref"}:
         return  # Validate reference ordering separately and resolved type before execution.
+    if 'oneOf' in schema:
+        passed, errors = 0, []
+        for branch in schema['oneOf']:
+            try:
+                check(value, branch, path, allow_refs, depth + 1)
+                passed += 1
+            except ActionValidationError as exc:
+                errors.append(str(exc)[:300])
+        if passed != 1:
+            raise ActionValidationError(path + ': expected exactly one supported alternative; ' + ' | '.join(errors[:6]), 'invalid_arguments')
     if "anyOf" in schema:
         branches = schema["anyOf"]
         if isinstance(value, dict):
@@ -257,7 +466,7 @@ def check(value, schema, path, allow_refs=True, depth=0):
                 errors.append(str(exc))
         else:
             raise ActionValidationError(path + ": no supported alternative; " + " | ".join(errors), "invalid_arguments")
-    if "const" in schema and value != schema["const"]:
+    if "const" in schema and (value != schema["const"] or isinstance(value, bool) != isinstance(schema['const'], bool)):
         raise ActionValidationError(path + ": expected " + repr(schema["const"]), "invalid_arguments")
     if "enum" in schema and value not in schema["enum"]:
         raise ActionValidationError(path + ": expected one of " + repr(schema["enum"]), "invalid_arguments")
@@ -268,10 +477,10 @@ def check(value, schema, path, allow_refs=True, depth=0):
     if kind and not types.get(kind, False):
         raise ActionValidationError(path + ": must be " + kind, "invalid_arguments")
     if isinstance(value, str):
-        if len(value) < schema.get("minLength", 0) or ("pattern" in schema and not re.search(schema["pattern"], value)):
+        if len(value) < schema.get("minLength", 0) or len(value) > schema.get('maxLength', math.inf) or ("pattern" in schema and not re.search(schema["pattern"], value)):
             raise ActionValidationError(path + ": invalid string or path", "invalid_arguments")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if not math.isfinite(value) or value < schema.get("minimum", -math.inf) or value > schema.get("maximum", math.inf):
+        if (isinstance(value, float) and not math.isfinite(value)) or value < schema.get("minimum", -math.inf) or value > schema.get("maximum", math.inf):
             raise ActionValidationError(path + ": number outside supported range", "invalid_arguments")
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0) or len(value) > schema.get("maxItems", 1000000):
@@ -296,6 +505,9 @@ def check(value, schema, path, allow_refs=True, depth=0):
 def validate_arguments(action_name, arguments, allow_refs=True):
     if not isinstance(action_name, str) or action_name not in ACTION_SCHEMAS:
         raise ActionValidationError("Unsupported action: " + str(action_name), "unsupported_action")
+    if action_name == "backend.operation" and (not isinstance(arguments, dict) or
+            not isinstance(arguments.get("operation"), str) or not isinstance(arguments.get("backend"), str)):
+        raise ActionValidationError("backend.operation permission fields backend/operation must be literal strings, never $ref", "invalid_reference")
     check(arguments, ACTION_SCHEMAS[action_name], action_name, allow_refs)
 
 
@@ -327,10 +539,17 @@ def validate_document(document, *, planner=False, expanded=False, _depth=0):
         ident, name = command.get("id"), command.get("action")
         if not isinstance(name, str) or name not in ACTION_SCHEMAS:
             raise ActionValidationError("Unsupported action: " + str(name), "unsupported_action")
+        if name == "level.delete_actor" and (planner or _depth or len(commands) != 1
+                or document.get("recipes") or "recipe_id" in command or "condition" in command):
+            raise ActionValidationError("Actor deletion must be a standalone operator command", "approval_required")
         if not isinstance(ident, str) or not ident:
             raise ActionValidationError("Command id must be a non-empty string", "invalid_command")
         if ident in seen:
             raise ActionValidationError("Duplicate command id: " + ident, "duplicate_command_id")
+        if 'recipe_id' in command:
+            check(command['recipe_id'], STR, ident + '.recipe_id', allow_refs=False)
+        if 'conflict_mode' in command:
+            check(command['conflict_mode'], MODE, ident + '.conflict_mode', allow_refs=False)
         deps = command.get("depends_on", [])
         if not isinstance(deps, list) or any(not isinstance(dep, str) or dep not in seen for dep in deps):
             raise ActionValidationError(ident + ": Dependencies must refer to earlier commands", "invalid_dependencies")
@@ -339,8 +558,10 @@ def validate_document(document, *, planner=False, expanded=False, _depth=0):
         if condition is not None:
             if not isinstance(condition, dict):
                 raise ActionValidationError(ident + ": condition must be an object", "invalid_condition")
+            if not isinstance(condition.get('ref'), str) or not condition['ref']:
+                raise ActionValidationError(ident + ': condition.ref must be a literal non-empty reference string', 'invalid_condition')
             try:
-                check(condition, obj({"ref": STR, "equals": ANY, "not_equals": ANY, "exists": BOOL}, ["ref"]), ident + ".condition")
+                check(condition, CONDITION_SCHEMA, ident + ".condition")
             except ActionValidationError as exc:
                 raise ActionValidationError(str(exc), "invalid_condition") from exc
             if len(set(condition) & {"equals", "not_equals", "exists"}) > 1:

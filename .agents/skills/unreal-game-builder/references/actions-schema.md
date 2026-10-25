@@ -216,6 +216,12 @@ Lists asset paths with bounded output. Arguments: `path` (default `/Game`), `rec
 
 Lists registered assets under a virtual path without loading them. Supports `path`, `recursive`, optional `query`, optional asset `class`, and bounded `limit` (1–2000) plus `offset` (0–1000000). The response includes the full matching `total`, returned page `assets`, `has_more`, `truncated`, `offset`, and `limit`.
 
+Use `blueprint_parent` with a known class object path such as `/Script/Engine.Pawn` to find Blueprint assets whose generated class derives from that class, including indirect descendants. The optional `class` filter still applies to the asset type. Inspect returned candidates before relying on their behavior.
+
+Search and identity inspection accept both `/Game` and read-only `/Engine` roots.
+Creation and saving still require `/Game`. `asset.inspect.exists_on_disk` is
+`null` for Engine content because project package-file checks do not cover it.
+
 ```json
 {"id":"search_page","action":"asset.search","arguments":{"path":"/Game/AI","recursive":true,"limit":100,"offset":100}}
 ```
@@ -292,7 +298,7 @@ Existing Blueprints are never replaced, even if `replace_existing` is supplied.
 
 ## `blueprint.inspect`
 
-Returns parent/generated classes, graph names, components, transforms, meshes, and material slots.
+Returns parent/generated classes, current `compile_status`, graph names, components, transforms, meshes, and material slots.
 
 ```json
 {"id":"inspect_bp","action":"blueprint.inspect","arguments":{"blueprint":"/Game/AI/Blueprints/BP_Test.BP_Test"}}
@@ -353,6 +359,7 @@ Catalog failures use `blueprint_not_found`, `graph_not_found`, and `node_kind_no
 ## `blueprint.graph.inspect`
 
 Returns node GUIDs, classes, titles, positions, pins, defaults, types, and links.
+`connections` lists output-to-input edges with endpoint GUID, class, title and pin.
 
 ```json
 {"id":"graph","action":"blueprint.graph.inspect","arguments":{"blueprint":"/Game/AI/Blueprints/BP_Test.BP_Test","graph":"EventGraph"}}
@@ -418,14 +425,46 @@ Disconnects one link using `from` and `to` endpoint objects, or every link on a 
 ## `level.inspect`
 
 Arguments: `query`, exact `class`, `selected_only`, and `limit` (1–5000).
+For an exact match use `actor_path` or `actor_label`.
+Actor records include native world bounds (`origin`, `extent`) when available,
+and `static_mesh` for mesh actors. World origin is not necessarily the geometric
+center of the relevant map geometry.
 
 ```json
 {"id":"level","action":"level.inspect","arguments":{"query":"Enemy","limit":200}}
 ```
 
+## `level.create_primitive`
+
+Places standard editor geometry directly, using validated built-in sources:
+`shape` is `cube`, `sphere`, `cylinder`, `cone`, or `plane`. `actor_label` is
+required; optional `transform` supplies location (centimeters), rotation
+(degrees) and scale. No asset search or factory discovery is necessary.
+The source must exist in the running engine; a missing source fails before
+creation. Labels default to conflict mode `fail`; explicit `reuse`/`update`
+require a compatible source mesh. Does not save the level automatically.
+
+```json
+{"id":"block","action":"level.create_primitive","arguments":{"shape":"cube","actor_label":"ExampleBlock","transform":{"location":[0,0,100],"scale":[2,1,1]}}}
+```
+
+Read back the exact returned actor identity with `level.inspect`, including
+`primitive`, `static_mesh` and transform. In acceptance predicates bind the
+identity and requested properties in the same matching actor record.
+
 ## `level.spawn_actor`
 
 Blueprint generated-class paths end in `_C`. Loading a non-current level is intentional and should be explicit.
+
+Provide exactly one of `class` or `asset`. `asset` places an existing placeable
+asset using Unreal's actor factory; it does not create a Content Browser package.
+Discover the source with `asset.search` and inspect it first. Engine content may
+be referenced without writing to its package. Conflict reuse of an asset-backed
+actor requires a verifiable matching source mesh; unknown bindings are rejected.
+
+```json
+{"id":"place","action":"level.spawn_actor","arguments":{"asset":"/Game/Props/SM_Discovered.SM_Discovered","actor_label":"Placed Object","transform":{"location":[0,0,100]}}}
+```
 
 ```json
 {"id":"spawn","action":"level.spawn_actor","arguments":{"level":"current","class":"/Game/AI/Blueprints/BP_Test.BP_Test_C","actor_label":"Test Actor","transform":{"location":[0,0,100],"rotation":[0,0,0],"scale":[1,1,1]}}}
@@ -437,6 +476,17 @@ Identify exactly one actor by `actor_name` or `actor_label`. Omitted transform f
 
 ```json
 {"id":"move","action":"level.set_actor_transform","arguments":{"actor_label":"Test Actor","transform":{"location":[100,200,100]}}}
+```
+
+## `level.delete_actor`
+
+Deletes one loaded actor at the exact inspected `actor_path`. This standalone
+command requires `confirmed: true` and cannot be used by model plans or recipes.
+Use `/delete <exact Outliner label>` or `delete-actor` for inspection, operator
+confirmation, and an independent absence check. The level is not saved.
+
+```json
+{"id":"remove","action":"level.delete_actor","arguments":{"actor_path":"/Game/Map.Map:PersistentLevel.Actor_0","confirmed":true}}
 ```
 
 ## `level.set_actor_property`

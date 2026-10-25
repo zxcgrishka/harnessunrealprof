@@ -1,7 +1,9 @@
 import json
+import math
 import os
 import re
 import traceback
+import types
 import uuid
 import runpy
 from itertools import product
@@ -120,6 +122,13 @@ def validate_game_path(path):
     require(path.startswith("/Game"), "Path must start with /Game")
     require(".." not in path, "Path cannot contain '..'")
     return path.rstrip("/")
+
+
+def validate_read_asset_path(path):
+    require(isinstance(path, str) and re.match(r'^/(?:Game|Engine)(?:/|$)', path),
+            'Read asset path must start with /Game or /Engine')
+    require('..' not in path and '\\' not in path and ':' not in path, 'Invalid read asset path')
+    return path.rstrip('/')
 
 
 def validate_name(name):
@@ -362,7 +371,7 @@ def package_file_exists(path):
 
 
 def execute_inspect_asset(arguments):
-    path = validate_game_path(asset_package_path(arguments["asset"]))
+    path = validate_read_asset_path(asset_package_path(arguments["asset"]))
     asset = unreal.load_asset(path)
     require(asset is not None, "Asset not found: " + path)
     asset_data = unreal.EditorAssetLibrary.find_asset_data(path)
@@ -372,7 +381,7 @@ def execute_inspect_asset(arguments):
         "class": asset.get_class().get_path_name(),
         "package": asset.get_outermost().get_path_name(),
         "asset_class": str(asset_data.asset_class_path) if asset_data else None,
-        "exists_on_disk": package_file_exists(path),
+        "exists_on_disk": package_file_exists(path) if path.startswith('/Game/') else None,
     }
 
 def load_reflected_object(path):
@@ -713,11 +722,12 @@ def asset_data_path(data):
 
 
 def execute_asset_search(arguments):
-    path = validate_game_path(arguments.get("path", "/Game"))
+    path = validate_read_asset_path(arguments.get("path", "/Game"))
     query = arguments.get("query", "")
     require(isinstance(query, str), "query must be a string")
     class_name = arguments.get("class")
     require(class_name is None or isinstance(class_name, str), "class must be a string")
+    blueprint_parent = arguments.get("blueprint_parent")
     limit = arguments.get("limit", 200)
     offset = arguments.get("offset", 0)
     require(isinstance(limit, int) and not isinstance(limit, bool) and 1 <= limit <= 2000,
@@ -727,33 +737,37 @@ def execute_asset_search(arguments):
     registry = asset_registry()
     filter_type = getattr(unreal, "ARFilter", None)
     require(filter_type is not None, "ARFilter is unavailable", "api_unavailable")
-    try:
-        filter_kwargs = {
-            "package_paths": [path],
-            "recursive_paths": bool(arguments.get("recursive", True)),
-        }
-        if class_name:
-            filter_kwargs["class_names"] = [class_name.rsplit("/", 1)[-1].rsplit(".", 1)[-1]]
-        ar_filter = filter_type(**filter_kwargs)
-    except Exception:
-        ar_filter = filter_type()
-        ar_filter.package_paths = [path]
-        ar_filter.recursive_paths = bool(arguments.get("recursive", True))
-        if class_name:
-            ar_filter.class_names = [class_name.rsplit("/", 1)[-1].rsplit(".", 1)[-1]]
+    if blueprint_parent:
+        find_blueprints = getattr(unreal.AssetRegistryHelpers, "get_blueprint_assets", None)
+        require(find_blueprints is not None, "Blueprint asset search is unavailable", "api_unavailable")
+        package, parent_name = blueprint_parent.rsplit(".", 1)
+        ar_filter = filter_type(package_paths=[path], recursive_paths=arguments.get("recursive", True),
+                                class_paths=[unreal.TopLevelAssetPath(package, parent_name)], recursive_classes=True)
+        candidates = sorted(find_blueprints(ar_filter) or (), key=asset_data_path)
+    else:
+        candidates = search_asset_registry(registry, filter_type, path, arguments.get("recursive", True), class_name)
     records = []
     total = 0
     page_end = offset + limit
-    for data in registry.get_assets(ar_filter):
+    query = query.lower()
+    short_class = class_name.rsplit("/", 1)[-1].rsplit(".", 1)[-1] if class_name else None
+    for data in candidates:
         record_path = asset_data_path(data)
-        if query.lower() not in record_path.lower():
+        if query not in record_path.lower():
             continue
-        if total >= offset and total < page_end:
+        class_path = getattr(data, "asset_class_path", None)
+        if class_path is not None and hasattr(class_path, "asset_name"):
+            asset_class = f"{class_path.package_name}.{class_path.asset_name}"
+        else:
+            asset_class = str(class_path or getattr(data, "asset_class", ""))
+        if blueprint_parent and short_class and asset_class.rsplit(".", 1)[-1].casefold() != short_class.casefold():
+            continue
+        if offset <= total < page_end:
             records.append({
                 "path": record_path,
                 "package": str(getattr(data, "package_name", "")),
                 "name": str(getattr(data, "asset_name", "")),
-                "class": str(getattr(data, "asset_class_path", getattr(data, "asset_class", ""))),
+                "class": asset_class,
             })
         total += 1
     return {
@@ -765,6 +779,24 @@ def execute_asset_search(arguments):
         "truncated": offset + len(records) < total,
         "assets": records,
     }
+
+
+def search_asset_registry(registry, filter_type, path, recursive, class_name):
+    try:
+        filter_kwargs = {
+            "package_paths": [path],
+            "recursive_paths": recursive,
+        }
+        if class_name:
+            filter_kwargs["class_names"] = [class_name.rsplit("/", 1)[-1].rsplit(".", 1)[-1]]
+        ar_filter = filter_type(**filter_kwargs)
+    except Exception:
+        ar_filter = filter_type()
+        ar_filter.package_paths = [path]
+        ar_filter.recursive_paths = recursive
+        if class_name:
+            ar_filter.class_names = [class_name.rsplit("/", 1)[-1].rsplit(".", 1)[-1]]
+    return registry.get_assets(ar_filter) or ()
 
 
 def execute_asset_describe_types(arguments):
@@ -1251,6 +1283,7 @@ def execute_inspect_blueprint(arguments):
         "path": object_path(blueprint),
         "parent_class": parent_class,
         "generated_class": generated_class,
+        "compile_status": blueprint_status_name(blueprint.get_editor_property("status")),
         "components": unique_components,
         "graphs": graphs,
     }
@@ -1537,8 +1570,16 @@ def execute_spawn_actor(arguments):
         loaded = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(level_path)
         require(loaded, "Could not load level: " + level_path)
 
-    class_path = arguments["class"]
-    actor_class = load_unreal_class(class_path)
+    class_path = arguments.get("class")
+    source_path = arguments.get('asset')
+    source_asset = None
+    actor_class = None
+    if source_path:
+        source_path = validate_read_asset_path(source_path)
+        source_asset = unreal.load_asset(source_path)
+        require(source_asset is not None, 'Placeable asset not found: ' + source_path, 'asset_not_found')
+    else:
+        actor_class = load_unreal_class(class_path)
     transform = arguments.get("transform", {})
     location = make_vector(transform.get("location"), [0.0, 0.0, 0.0])
     rotation = make_rotator(transform.get("rotation"))
@@ -1558,7 +1599,12 @@ def execute_spawn_actor(arguments):
         if matches:
             require(mode != "fail", "Actor already exists: " + str(actor_name or actor_label), "conflict")
             actor = matches[0]
-            require(actor.get_class().get_path_name() == class_path, "Existing actor class does not match: " + class_path, "type_mismatch")
+            if source_asset is not None:
+                actual_mesh = actor_record(actor).get('static_mesh')
+                require(actual_mesh and asset_package_path(actual_mesh) == asset_package_path(source_path),
+                        'Cannot verify that existing actor uses requested source asset', 'type_mismatch')
+            else:
+                require(actor.get_class().get_path_name() == class_path, "Existing actor class does not match: " + class_path, "type_mismatch")
             if mode == "update":
                 actor.set_actor_location_and_rotation(location, rotation, False, False)
                 actor.set_actor_scale3d(scale)
@@ -1566,15 +1612,17 @@ def execute_spawn_actor(arguments):
             return {
                 "actor_name": actor.get_name(),
                 "actor_label": actor.get_actor_label(),
-                "class": class_path,
+                "class": actor.get_class().get_path_name(),
+                **({'source_asset': object_path(source_asset), 'source_asset_class': source_asset.get_class().get_path_name()} if source_asset is not None else {}),
                 "created": False,
                 "reused": True,
                 "updated": mode == "update",
             }
-    actor = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).spawn_actor_from_class(
-        actor_class, location, rotation
-    )
+    subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    actor = (subsystem.spawn_actor_from_object(source_asset, location, rotation) if source_asset is not None
+             else subsystem.spawn_actor_from_class(actor_class, location, rotation))
     require(actor is not None, "Could not spawn actor")
+    mark_changed(actor)
     actor.set_actor_scale3d(scale)
     actor.set_actor_label(
         arguments.get("actor_label", arguments.get("actor_name", actor.get_name()))
@@ -1583,15 +1631,114 @@ def execute_spawn_actor(arguments):
     return {
         "actor_name": actor.get_name(),
         "actor_label": actor.get_actor_label(),
-        "class": class_path,
+        "class": actor.get_class().get_path_name(),
+        **({'source_asset': object_path(source_asset), 'source_asset_class': source_asset.get_class().get_path_name()} if source_asset is not None else {}),
         "created": True,
         "reused": False,
         "updated": False,
     }
 
 
+def get_or_create_primitive_material(color_values, metallic=0.1, roughness=0.5):
+    base_color = make_linear_color(color_values, [0.5, 0.5, 0.5, 1.0])
+    metallic = float(0.1 if metallic is None else metallic)
+    roughness = float(0.5 if roughness is None else roughness)
+    require(0.0 <= metallic <= 1.0, "metallic must be between 0 and 1")
+    require(0.0 <= roughness <= 1.0, "roughness must be between 0 and 1")
+    rgba = [round(float(base_color.r), 4), round(float(base_color.g), 4),
+            round(float(base_color.b), 4), round(float(base_color.a), 4)]
+    if not hasattr(unreal, "EditorAssetLibrary") or not hasattr(unreal, "AssetToolsHelpers"):
+        return types.SimpleNamespace(_base_color=rgba, _metallic=metallic, _roughness=roughness), rgba
+    folder = "/Game/HarnessGenerated/Materials"
+    if not unreal.EditorAssetLibrary.does_directory_exist(folder):
+        require(unreal.EditorAssetLibrary.make_directory(folder), "Could not create directory: " + folder)
+    master_name = "M_PrimitiveMaster"
+    master_path = folder + "/" + master_name
+    master = unreal.load_asset(master_path) if unreal.EditorAssetLibrary.does_asset_exist(master_path) else None
+    if master is None:
+        master = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            master_name, folder, unreal.Material, unreal.MaterialFactoryNew()
+        )
+        require(master is not None, "Could not create Material: " + master_path)
+        mark_changed(master)
+        configure_simple_material(
+            master,
+            {"base_color": [0.5, 0.5, 0.5, 1.0], "metallic": 0.1, "roughness": 0.5},
+            clear_existing=False,
+        )
+        mark_changed(master)
+    tag = "{:04d}_{:04d}_{:04d}_{:04d}_m{:02d}_r{:02d}".format(
+        int(round(base_color.r * 10000)),
+        int(round(base_color.g * 10000)),
+        int(round(base_color.b * 10000)),
+        int(round(base_color.a * 10000)),
+        int(round(metallic * 100)),
+        int(round(roughness * 100)),
+    )
+    inst_name = "MI_Prim_" + tag
+    inst_path = folder + "/" + inst_name
+    instance = unreal.load_asset(inst_path) if unreal.EditorAssetLibrary.does_asset_exist(inst_path) else None
+    if instance is None:
+        instance = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            inst_name, folder, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew()
+        )
+        require(instance is not None, "Could not create Material Instance: " + inst_path)
+        mark_changed(instance)
+        editing = unreal.MaterialEditingLibrary
+        editing.set_material_instance_parent(instance, master)
+        editing.set_material_instance_vector_parameter_value(instance, unreal.Name("BaseColor"), base_color)
+        editing.set_material_instance_scalar_parameter_value(instance, unreal.Name("Metallic"), metallic)
+        editing.set_material_instance_scalar_parameter_value(instance, unreal.Name("Roughness"), roughness)
+        if hasattr(editing, "update_material_instance"):
+            editing.update_material_instance(instance)
+        mark_changed(instance)
+    return instance, rgba
+
+
+def execute_create_primitive(arguments):
+    shape = arguments['shape']
+    source = _CONTRACT['PRIMITIVE_ASSETS'][shape]
+    result = execute_spawn_actor({'asset': source, 'actor_label': arguments['actor_label'],
+                                  'transform': arguments.get('transform', {}),
+                                  'conflict_mode': arguments.get('conflict_mode', 'fail')})
+    result['primitive'] = shape
+    need_material = any(k in arguments for k in ('color', 'metallic', 'roughness'))
+    need_attach = 'attach_to' in arguments
+    if need_material or need_attach:
+        actor = find_level_actor({'actor_name': result['actor_name']})
+        if need_material:
+            material, rgba = get_or_create_primitive_material(
+                arguments.get('color', [0.5, 0.5, 0.5, 1.0]),
+                arguments.get('metallic', 0.1),
+                arguments.get('roughness', 0.5),
+            )
+            component = getattr(actor, 'static_mesh_component', None)
+            if component is not None and hasattr(component, 'set_material'):
+                component.set_material(0, material)
+            try:
+                actor._primitive_color = rgba
+            except AttributeError:
+                pass
+            result['color'] = rgba
+            mark_changed(actor)
+        if need_attach:
+            parent_label = arguments['attach_to']
+            parent = find_level_actor({'actor_label': parent_label})
+            require(parent.get_path_name() != actor.get_path_name(), 'Actor cannot attach to itself')
+            if hasattr(actor, 'attach_to_actor') and hasattr(unreal, 'AttachmentRule'):
+                rule = unreal.AttachmentRule.KEEP_WORLD
+                actor.attach_to_actor(parent, unreal.Name('None'), rule, rule, rule, False)
+            try:
+                actor._attach_parent = parent
+            except AttributeError:
+                pass
+            result['attach_to'] = parent.get_actor_label()
+            mark_changed(actor)
+    return result
+
+
 def actor_record(actor):
-    return {
+    result = {
         "name": actor.get_name(),
         "label": actor.get_actor_label(),
         "class": actor.get_class().get_path_name(),
@@ -1601,10 +1748,52 @@ def actor_record(actor):
         "scale": vector_values(actor.get_actor_scale3d()),
         "hidden": bool(actor.is_hidden_ed()),
     }
+    if hasattr(actor, 'get_actor_bounds'):
+        origin, extent = actor.get_actor_bounds(False)
+        result['bounds'] = {'origin': vector_values(origin), 'extent': vector_values(extent)}
+    parent = actor.get_attach_parent_actor() if hasattr(actor, 'get_attach_parent_actor') else getattr(actor, '_attach_parent', None)
+    if parent is None and hasattr(actor, '_attach_parent'):
+        parent = getattr(actor, '_attach_parent', None)
+    if parent is not None and hasattr(parent, 'get_actor_label'):
+        parent_label = parent.get_actor_label()
+        if parent_label:
+            result['attach_to'] = parent_label
+    component = getattr(actor, 'static_mesh_component', None)
+    if component is not None:
+        mesh = component.get_editor_property('static_mesh')
+        if mesh is not None:
+            result['static_mesh'] = object_path(mesh)
+            for shape, source in _CONTRACT['PRIMITIVE_ASSETS'].items():
+                if asset_package_path(result['static_mesh']) == asset_package_path(source):
+                    result['primitive'] = shape
+                    break
+        material = component.get_material(0) if hasattr(component, 'get_material') else None
+        if material is not None:
+            if hasattr(material, '_base_color'):
+                result['color'] = list(material._base_color)
+            elif hasattr(unreal, 'MaterialEditingLibrary'):
+                editing = unreal.MaterialEditingLibrary
+                try:
+                    names = [str(p) for p in editing.get_vector_parameter_names(material)]
+                    if 'BaseColor' in names:
+                        if hasattr(unreal, 'MaterialInstanceConstant') and isinstance(material, unreal.MaterialInstanceConstant):
+                            c = editing.get_material_instance_vector_parameter_value(material, unreal.Name('BaseColor'))
+                        else:
+                            c = editing.get_material_default_vector_parameter_value(material, unreal.Name('BaseColor'))
+                        result['color'] = [round(float(c.r), 4), round(float(c.g), 4), round(float(c.b), 4), round(float(c.a), 4)]
+                except Exception:
+                    pass
+    if 'color' not in result and hasattr(actor, '_primitive_color'):
+        result['color'] = list(actor._primitive_color)
+    return result
 
 
 def execute_inspect_level(arguments):
     actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors()
+    if "actor_path" in arguments:
+        actors = [actor for actor in actors if actor.get_path_name() == arguments["actor_path"]]
+    if "actor_label" in arguments:
+        actors = [actor for actor in actors if actor.get_actor_label() == arguments["actor_label"]]
     query = str(arguments.get("query", "")).lower().strip()
     class_path = arguments.get("class")
     selected_only = bool(arguments.get("selected_only", False))
@@ -1653,6 +1842,18 @@ def execute_set_actor_transform(arguments):
     actor.set_actor_scale3d(scale)
     mark_changed(actor)
     return actor_record(actor)
+
+
+def execute_delete_actor(arguments):
+    path = arguments["actor_path"]
+    subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    matches = [actor for actor in subsystem.get_all_level_actors() if actor.get_path_name() == path]
+    require(len(matches) == 1, "Expected one loaded actor at " + path, "actor_not_unique")
+    actor = matches[0]
+    label = actor.get_actor_label()
+    require(subsystem.destroy_actor(actor) is True, "Unreal could not delete " + path, "actor_delete_failed")
+    mark_changed(path)
+    return {"actor_path": path, "actor_label": label, "deleted": True}
 
 
 def execute_set_actor_property(arguments):
@@ -1739,9 +1940,25 @@ def execute_describe_actions(arguments):
 
 
 def execute_graph_inspect(arguments):
-    return parse_graph_result(
+    result = parse_graph_result(
         graph_bridge().inspect_graph(arguments["blueprint"], arguments.get("graph", "EventGraph"))
     )
+    nodes = {node['guid']: node for node in result.get('nodes', [])}
+    connections = []
+    for node in nodes.values():
+        for pin in node.get('pins', []):
+            if pin['direction'] != 'output':
+                continue
+            for link in pin.get('linked_to', []):
+                guid, separator, name = link.partition(':')
+                if separator and guid in nodes:
+                    destination = nodes[guid]
+                    connections.append({
+                        'from': {'guid': node['guid'], 'class': node['class'], 'title': node['title'], 'pin': pin['name']},
+                        'to': {'guid': guid, 'class': destination['class'], 'title': destination['title'], 'pin': name},
+                    })
+    result['connections'] = connections
+    return result
 def execute_graph_describe(arguments):
     return parse_graph_result(
         graph_bridge().describe_graph(arguments["blueprint"], arguments.get("graph", "EventGraph"))
@@ -1909,7 +2126,9 @@ ACTION_HANDLERS = {
     "blueprint.graph.disconnect": execute_graph_disconnect,
     "level.inspect": execute_inspect_level,
     "level.spawn_actor": execute_spawn_actor,
+    "level.create_primitive": execute_create_primitive,
     "level.set_actor_transform": execute_set_actor_transform,
+    "level.delete_actor": execute_delete_actor,
     "level.set_actor_property": execute_set_actor_property,
     "project.save": execute_save_project,
     "recipe.validate": execute_recipe_validate,
@@ -1957,6 +2176,116 @@ def execute_command(command):
         result["recipe_id"] = command["recipe_id"]
     RESULT_CONTEXT[command_id] = result
     return result
+
+
+def frame_and_capture_scene(command_results, run_id):
+    if not hasattr(unreal, "UnrealEditorSubsystem") or not hasattr(unreal, "EditorActorSubsystem"):
+        return None
+    scene_actions = {"level.create_primitive", "level.spawn_actor", "level.set_actor_transform"}
+    labels = set()
+    names = set()
+    for item in command_results:
+        if not item.get("success") or item.get("skipped") or item.get("action") not in scene_actions:
+            continue
+        data = item.get("data") or {}
+        if data.get("actor_label") or data.get("label"):
+            labels.add(data.get("actor_label") or data.get("label"))
+        if data.get("actor_name") or data.get("name"):
+            names.add(data.get("actor_name") or data.get("name"))
+    if not labels and not names:
+        return None
+    try:
+        actor_sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+        all_actors = actor_sub.get_all_level_actors()
+        matched = [
+            a for a in all_actors
+            if a.get_name() in names or a.get_actor_label() in labels
+        ]
+        if not matched:
+            return None
+        matched_paths = {a.get_path_name() for a in matched}
+        for a in all_actors:
+            if a.get_path_name() in matched_paths or not hasattr(a, "get_attach_parent_actor"):
+                continue
+            parent = a.get_attach_parent_actor()
+            if parent is not None and parent.get_path_name() in matched_paths:
+                matched.append(a)
+                matched_paths.add(a.get_path_name())
+        mins = [float("inf"), float("inf"), float("inf")]
+        maxs = [float("-inf"), float("-inf"), float("-inf")]
+        for actor in matched:
+            if hasattr(actor, "get_actor_bounds"):
+                origin, extent = actor.get_actor_bounds(False)
+                o = vector_values(origin)
+                e = vector_values(extent)
+            else:
+                o = vector_values(actor.get_actor_location())
+                e = [50.0, 50.0, 50.0]
+            for i in range(3):
+                mins[i] = min(mins[i], o[i] - max(e[i], 5.0))
+                maxs[i] = max(maxs[i], o[i] + max(e[i], 5.0))
+        center = [(mins[i] + maxs[i]) * 0.5 for i in range(3)]
+        extent = [(maxs[i] - mins[i]) * 0.5 for i in range(3)]
+        radius = max(math.sqrt(extent[0] ** 2 + extent[1] ** 2 + extent[2] ** 2), 60.0)
+        dist = max(160.0, 1.75 * radius)
+        elev = math.radians(22.0)
+        azim = math.radians(-142.0)
+        for a in all_actors:
+            if "DirectionalLight" in a.get_class().get_path_name() and hasattr(a, "get_actor_forward_vector"):
+                fwd = vector_values(a.get_actor_forward_vector())
+                if abs(fwd[0]) + abs(fwd[1]) > 1e-3:
+                    azim = math.atan2(-fwd[1], -fwd[0]) + math.radians(28.0)
+                break
+        cam_xyz = [
+            center[0] + dist * math.cos(elev) * math.cos(azim),
+            center[1] + dist * math.cos(elev) * math.sin(azim),
+            center[2] + dist * math.sin(elev),
+        ]
+        cam_loc = make_vector(cam_xyz, [200.0, 200.0, 150.0])
+        center_vec = make_vector(center, [0.0, 0.0, 50.0])
+        if hasattr(unreal, "MathLibrary") and hasattr(unreal.MathLibrary, "find_look_at_rotation"):
+            cam_rot = unreal.MathLibrary.find_look_at_rotation(cam_loc, center_vec)
+        else:
+            cam_rot = make_rotator([-24.0, -142.0, 0.0])
+        editor_sub = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+        if editor_sub is not None and hasattr(editor_sub, "set_level_viewport_camera_info"):
+            editor_sub.set_level_viewport_camera_info(cam_loc, cam_rot)
+        info = {
+            "framed_actors": len(matched),
+            "camera_location": [round(x, 2) for x in cam_xyz],
+            "camera_rotation": [round(x, 2) for x in rotator_values(cam_rot)],
+            "bounds": {"origin": [round(x, 2) for x in center], "extent": [round(x, 2) for x in extent]},
+        }
+        world = editor_sub.get_editor_world() if editor_sub and hasattr(editor_sub, "get_editor_world") else None
+        if world is not None and hasattr(unreal, "RenderingLibrary") and hasattr(unreal, "SceneCapture2D"):
+            capture_actor = actor_sub.spawn_actor_from_class(unreal.SceneCapture2D, cam_loc, cam_rot)
+            if capture_actor is not None:
+                try:
+                    comp = capture_actor.get_editor_property("capture_component2d")
+                    fmt = getattr(getattr(unreal, "TextureRenderTargetFormat", None), "RTF_RGBA8_SRGB", None)
+                    rt = (unreal.RenderingLibrary.create_render_target2d(world, 384, 384, fmt)
+                          if fmt is not None else unreal.RenderingLibrary.create_render_target2d(world, 384, 384))
+                    comp.set_editor_property("texture_target", rt)
+                    comp.set_editor_property("capture_every_frame", False)
+                    comp.set_editor_property("capture_on_movement", False)
+                    if hasattr(unreal, "SceneCaptureSource"):
+                        src = getattr(unreal.SceneCaptureSource, "SCS_FINAL_TONE_CURVE_HDR",
+                                      getattr(unreal.SceneCaptureSource, "SCS_FINAL_COLOR_LDR", None))
+                        if src is not None:
+                            comp.set_editor_property("capture_source", src)
+                    comp.capture_scene()
+                    audit_dir = os.path.join(os.path.dirname(os.path.dirname(SCRIPT_DIR)), "Saved", "HarnessAudit")
+                    os.makedirs(audit_dir, exist_ok=True)
+                    fname = "viewport_" + str(run_id) + ".png"
+                    unreal.RenderingLibrary.export_render_target(world, rt, audit_dir, fname)
+                    png_path = os.path.join(audit_dir, fname)
+                    if os.path.isfile(png_path):
+                        info["image_path"] = png_path
+                finally:
+                    actor_sub.destroy_actor(capture_actor)
+        return info
+    except Exception:
+        return None
 
 
 def main():
@@ -2059,6 +2388,10 @@ def main():
         result["errors"].append(error_record(error, None, True))
         log_error(str(error))
 
+    if result["success"] and not result.get("dry_run"):
+        capture = frame_and_capture_scene(result["commands"], result["run_id"])
+        if capture is not None:
+            result["viewport_capture"] = capture
     result["audit_path"] = RESULT_FILE
     result["partial_changes"] = not result["success"] and bool(result["changed_objects"])
     result["finished_at"] = datetime.now(timezone.utc).isoformat()

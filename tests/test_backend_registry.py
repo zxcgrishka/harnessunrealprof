@@ -25,6 +25,17 @@ class BackendRegistryTests(unittest.TestCase):
         self.assertEqual(registry.describe("demo")["capabilities"], ["inspect"])
         self.assertEqual(registry.inspect("demo", {"x": 1}), {"echo": {"x": 1}})
 
+    def test_nested_operations_report_actual_handlers_and_dependency_availability(self):
+        registry = BackendRegistry()
+        registry.register(self.adapter(operations={'inspect': lambda payload: {}, 'mutate': lambda payload: {}},
+                                       dependency={'name': 'bridge', 'available': False}))
+        operations = registry.describe('demo')['operations']
+        self.assertEqual(set(operations), {'inspect', 'mutate'})
+        self.assertEqual(operations['mutate']['access'], 'write')
+        self.assertEqual(operations['inspect']['access'], 'read')
+        self.assertFalse(operations['mutate']['available'])
+        self.assertIn('Opaque', operations['mutate']['payload_contract'])
+
     def test_duplicate_registration_is_rejected(self):
         registry = BackendRegistry()
         registry.register(self.adapter())
@@ -49,7 +60,7 @@ class BackendRegistryTests(unittest.TestCase):
         registry.register(self.adapter(backend_id="zeta"))
         registry.register(self.adapter(backend_id="alpha", capabilities=["inspect", "validate"]))
         self.assertEqual(
-            registry.capabilities(),
+            [{key: value for key, value in meta.items() if key != 'operations'} for meta in registry.capabilities()],
             [
                 {
                     "backend_id": "alpha",

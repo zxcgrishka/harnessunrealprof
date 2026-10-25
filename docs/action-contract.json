@@ -5,7 +5,7 @@
       "name": "asset.create",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Create an asset with a discovered class or factory; inspect supported types first.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -77,13 +77,54 @@
           "name": "Example",
           "class": "/Script/Engine.Actor"
         }
+      },
+      "workflow": "assets",
+      "discovery": [
+        "asset.describe_types",
+        "content.list"
+      ],
+      "verification_actions": [
+        "asset.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "asset.describe_types",
+          "arguments": {}
+        },
+        {
+          "action": "content.list",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Create an asset with a discovered class or factory; inspect supported types first.",
+        "required_arguments": [
+          "folder",
+          "name"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Created/reused asset identity; read back with asset.inspect.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "asset.describe_types",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Discover available asset types and factories before generic asset creation.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -113,13 +154,37 @@
         "id": "asset_describe_types",
         "action": "asset.describe_types",
         "arguments": {}
+      },
+      "workflow": "assets",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Discover available asset types and factories before generic asset creation.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Paginated supported asset classes and factory identities.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "asset.duplicate",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Duplicate an existing asset to a new destination; inspect both paths first.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -155,6 +220,43 @@
           "source": "/Game/Examples/Example.Example",
           "destination": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "assets",
+      "discovery": [
+        "asset.inspect",
+        "content.list"
+      ],
+      "verification_actions": [
+        "asset.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "content.list",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Duplicate an existing asset to a new destination; inspect both paths first.",
+        "required_arguments": [
+          "source",
+          "destination"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Duplicated asset identity at the destination.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -168,7 +270,7 @@
           "asset": {
             "type": "string",
             "minLength": 1,
-            "pattern": "^/Game(?:/|$)"
+            "pattern": "^/(?:Game|Engine)(?:/|$)"
           },
           "conflict_mode": {
             "type": "string",
@@ -190,13 +292,75 @@
         "arguments": {
           "asset": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "assets",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "class": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "package": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "asset_class": {},
+          "exists_on_disk": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "const": null
+              }
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Inspect asset identity and exists_on_disk (package file existence; does not prove latest in-memory values were saved).",
+        "required_arguments": [
+          "asset"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "path, name, class, package, asset_class, exists_on_disk; absence produces an error.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "asset.save",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Save specified assets; use concrete discovered asset paths.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -282,20 +446,48 @@
             "/Game/Examples/Example.Example"
           ]
         }
+      },
+      "workflow": "assets",
+      "discovery": [
+        "asset.inspect"
+      ],
+      "verification_actions": [
+        "asset.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Save specified assets; use concrete discovered asset paths.",
+        "required_arguments": [],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native confirmations of the assets/packages actually saved.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "asset.search",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Find existing assets under /Game or read-only /Engine. Use blueprint_parent to find Blueprint assets by generated-class ancestry, including indirect descendants; class filters the asset type itself.",
       "arguments_schema": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
             "minLength": 1,
-            "pattern": "^/Game(?:/|$)"
+            "pattern": "^/(?:Game|Engine)(?:/|$)"
           },
           "recursive": {
             "type": "boolean"
@@ -306,6 +498,11 @@
           "class": {
             "type": "string",
             "minLength": 1
+          },
+          "blueprint_parent": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/(?:Script|Game|Engine)/[^.'\\s]+\\.[^/.'\\s]+$"
           },
           "limit": {
             "type": "integer",
@@ -333,13 +530,37 @@
         "id": "asset_search",
         "action": "asset.search",
         "arguments": {}
+      },
+      "workflow": "assets",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Find existing assets under /Game or read-only /Engine. Use blueprint_parent to find Blueprint assets by generated-class ancestry, including indirect descendants; class filters the asset type itself.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Paginated asset records with identity, total and truncation/offset information.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "backend.capabilities",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "List available backends and their capabilities.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -359,13 +580,37 @@
         "id": "backend_capabilities",
         "action": "backend.capabilities",
         "arguments": {}
+      },
+      "workflow": "backends",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "List available backends and their capabilities.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Registered backend names and availability.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "backend.describe",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Read a backend's supported operations and schemas before calling it.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -393,13 +638,46 @@
         "arguments": {
           "backend": "Example"
         }
+      },
+      "workflow": "backends",
+      "discovery": [
+        "backend.capabilities"
+      ],
+      "verification_actions": null,
+      "discovery_probes": [
+        {
+          "action": "backend.capabilities",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Read a backend's supported operations and schemas before calling it.",
+        "required_arguments": [
+          "backend"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "The selected backend capabilities and operation payload contracts.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "backend.operation",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Invoke a described backend operation; operation=mutate changes state.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -440,13 +718,48 @@
           "backend": "Example",
           "operation": "validate"
         }
+      },
+      "workflow": "backends",
+      "discovery": [
+        "backend.capabilities",
+        "backend.describe"
+      ],
+      "verification_actions": null,
+      "discovery_probes": [
+        {
+          "action": "backend.capabilities",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Invoke a described backend operation; operation=mutate changes state.",
+        "required_arguments": [
+          "backend",
+          "operation"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Result of the described backend operation; payload/result schemas are backend-specific.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "blueprint.compile",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Compile a Blueprint and inspect compiler diagnostics; compilation alone does not verify gameplay.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -478,6 +791,36 @@
         "arguments": {
           "blueprint": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "blueprints",
+      "discovery": [
+        "blueprint.inspect"
+      ],
+      "verification_actions": [
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Compile a Blueprint and inspect compiler diagnostics; compilation alone does not verify gameplay.",
+        "required_arguments": [
+          "blueprint"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native compiler diagnostics/status; does not prove requested gameplay works.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -530,6 +873,44 @@
           "name": "BP_Example",
           "parent_class": "/Script/Engine.Actor"
         }
+      },
+      "workflow": "blueprints",
+      "discovery": [
+        "content.list"
+      ],
+      "verification_actions": [
+        "blueprint.inspect",
+        "asset.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "content.list",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Create a Blueprint asset; components are added using blueprint.edit.",
+        "required_arguments": [
+          "folder",
+          "name",
+          "parent_class"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Created Blueprint asset_path and parent class.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -807,13 +1188,46 @@
             }
           ]
         }
+      },
+      "workflow": "blueprints",
+      "discovery": [
+        "asset.search",
+        "blueprint.inspect",
+        "object.describe"
+      ],
+      "verification_actions": [
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Edit components or variables using the listed operation schemas; compile and save default to true.",
+        "required_arguments": [
+          "blueprint",
+          "operations"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native results for declared component/variable operations; compile/save follow arguments.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "blueprint.graph.add_node",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Add a described graph node; discover node kinds, functions and pins first.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1093,13 +1507,48 @@
             "function": "Example"
           }
         }
+      },
+      "workflow": "graphs",
+      "discovery": [
+        "asset.search",
+        "blueprint.graph.inspect",
+        "graph.describe_node"
+      ],
+      "verification_actions": [
+        "blueprint.graph.inspect",
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Add a described graph node; discover node kinds, functions and pins first.",
+        "required_arguments": [
+          "blueprint",
+          "node_id",
+          "node"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "blueprint.graph.connect",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Connect existing graph pins using exact inspected node/pin identifiers.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1178,13 +1627,46 @@
             "pin": "Example"
           }
         }
+      },
+      "workflow": "graphs",
+      "discovery": [
+        "blueprint.graph.inspect"
+      ],
+      "verification_actions": [
+        "blueprint.graph.inspect",
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Connect existing graph pins using exact inspected node/pin identifiers.",
+        "required_arguments": [
+          "blueprint",
+          "from",
+          "to"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "blueprint.graph.disconnect",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Disconnect an inspected graph connection.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1292,13 +1774,44 @@
             "pin": "Example"
           }
         }
+      },
+      "workflow": "graphs",
+      "discovery": [
+        "blueprint.graph.inspect"
+      ],
+      "verification_actions": [
+        "blueprint.graph.inspect",
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Disconnect an inspected graph connection.",
+        "required_arguments": [
+          "blueprint"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "blueprint.graph.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Inspect a Blueprint graph's current nodes, pins and connections.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1331,13 +1844,39 @@
         "arguments": {
           "blueprint": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "graphs",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Inspect a Blueprint graph's current nodes, pins and connections.",
+        "required_arguments": [
+          "blueprint"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "blueprint.graph.remove_node",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Remove an existing graph node identified by inspection.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1391,13 +1930,44 @@
           "blueprint": "/Game/Examples/Example.Example",
           "node": "Example"
         }
+      },
+      "workflow": "graphs",
+      "discovery": [
+        "blueprint.graph.inspect"
+      ],
+      "verification_actions": [
+        "blueprint.graph.inspect",
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Remove an existing graph node identified by inspection.",
+        "required_arguments": [
+          "blueprint"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "blueprint.graph.set_pin_value",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Set an inspected pin's default value using its actual type.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1447,13 +2017,47 @@
           "pin": "Example",
           "value": "Example"
         }
+      },
+      "workflow": "graphs",
+      "discovery": [
+        "blueprint.graph.inspect"
+      ],
+      "verification_actions": [
+        "blueprint.graph.inspect",
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Set an inspected pin's default value using its actual type.",
+        "required_arguments": [
+          "blueprint",
+          "node",
+          "pin",
+          "value"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "blueprint.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Inspect Blueprint identity, components, variables and available state.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1482,13 +2086,114 @@
         "arguments": {
           "blueprint": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "blueprints",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "parent_class": {},
+          "generated_class": {},
+          "compile_status": {
+            "type": "string",
+            "minLength": 1
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "relative_location": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "relative_rotation": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "relative_scale": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "materials": {
+                  "type": "array",
+                  "items": {},
+                  "minItems": 0,
+                  "maxItems": 2000
+                },
+                "static_mesh": {}
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "graphs": {
+            "type": "array",
+            "items": {},
+            "minItems": 0,
+            "maxItems": 2000
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Inspect Blueprint identity, components, variables and available state.",
+        "required_arguments": [
+          "blueprint"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Blueprint identity, components, variables and compile state exposed by the runtime.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "content.create_folder",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Create a Content Browser directory under /Game; inspect whether it already exists.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1517,13 +2222,48 @@
         "arguments": {
           "path": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "content",
+      "discovery": [
+        "content.list"
+      ],
+      "verification_actions": [
+        "content.list"
+      ],
+      "discovery_probes": [
+        {
+          "action": "content.list",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Create a Content Browser directory under /Game; inspect whether it already exists.",
+        "required_arguments": [
+          "path"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Directory path and created/reused flags.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "content.list",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "List assets/directories under a Content Browser path and check directory_exists.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1559,13 +2299,67 @@
         "id": "content_list",
         "action": "content.list",
         "arguments": {}
+      },
+      "workflow": "content",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "directory_exists": {
+            "type": "boolean"
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "total": {
+            "type": "number",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "List assets/directories under a Content Browser path and check directory_exists.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "path, directory_exists, assets, total, truncated. A truncated list does not prove absence.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "graph.describe",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Discover the graph bridge capabilities for a Blueprint.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1598,13 +2392,39 @@
         "arguments": {
           "blueprint": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "graphs",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Discover the graph bridge capabilities for a Blueprint.",
+        "required_arguments": [
+          "blueprint"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "graph.describe_node",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Read the schema for a supported node kind before adding one.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1645,13 +2465,39 @@
         "arguments": {
           "kind": "function_call"
         }
+      },
+      "workflow": "graphs",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Read the schema for a supported node kind before adding one.",
+        "required_arguments": [
+          "kind"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "graph.search_nodes",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Search available Blueprint node definitions; use returned identities instead of guessed function names.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1687,6 +2533,244 @@
         "arguments": {
           "blueprint": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "graphs",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Search available Blueprint node definitions; use returned identities instead of guessed function names.",
+        "required_arguments": [
+          "blueprint"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "level.create_primitive",
+      "mutates": true,
+      "mutating": true,
+      "description": "Place built-in cube, sphere, cylinder, cone or plane geometry directly in the current level. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "shape": {
+            "type": "string",
+            "enum": [
+              "cube",
+              "sphere",
+              "cylinder",
+              "cone",
+              "plane"
+            ]
+          },
+          "actor_label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "transform": {
+            "type": "object",
+            "properties": {
+              "location": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "rotation": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "scale": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "color": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "metallic": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "roughness": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "attach_to": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "shape",
+          "actor_label"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "level_create_primitive",
+        "action": "level.create_primitive",
+        "arguments": {
+          "shape": "cube",
+          "actor_label": "ExampleBlock",
+          "transform": {
+            "location": [
+              0,
+              0,
+              100
+            ]
+          }
+        }
+      },
+      "workflow": "scene",
+      "discovery": [
+        "level.inspect"
+      ],
+      "verification_actions": [
+        "level.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "level.inspect",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Place built-in cube, sphere, cylinder, cone or plane geometry directly in the current level. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.",
+        "required_arguments": [
+          "shape",
+          "actor_label"
+        ],
+        "access": "write",
+        "prerequisites": "Inspect level and label conflicts. Choose a declared shape; no class, asset path or factory discovery is needed.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native actor identity, primitive, source asset/class and created/reused/updated flags. Verify the same actor and its geometry/transform with level.inspect.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "level.delete_actor",
+      "mutates": true,
+      "mutating": true,
+      "description": "Delete one loaded level actor by exact object path after explicit operator confirmation. Does not save.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "actor_path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "const": true
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "actor_path",
+          "confirmed"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "level_delete_actor",
+        "action": "level.delete_actor",
+        "arguments": {
+          "actor_path": "/Game/Example.Example:PersistentLevel.ExampleActor",
+          "confirmed": true
+        }
+      },
+      "workflow": "scene",
+      "discovery": [],
+      "verification_actions": [
+        "level.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Delete one loaded level actor by exact object path after explicit operator confirmation. Does not save.",
+        "required_arguments": [
+          "actor_path",
+          "confirmed"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -1707,6 +2791,15 @@
           },
           "selected_only": {
             "type": "boolean"
+          },
+          "actor_path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "actor_label": {
+            "type": "string",
+            "minLength": 1
           },
           "limit": {
             "type": "integer",
@@ -1732,13 +2825,156 @@
           "class": "/Script/Engine.PlayerStart",
           "limit": 100
         }
+      },
+      "workflow": "scene",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "actors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "primitive": {
+                  "enum": [
+                    "cube",
+                    "sphere",
+                    "cylinder",
+                    "cone",
+                    "plane"
+                  ]
+                },
+                "location": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "rotation": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "scale": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "color": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 4,
+                  "maxItems": 4
+                },
+                "attach_to": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "hidden": {
+                  "type": "boolean"
+                },
+                "static_mesh": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/(?:Game|Engine)(?:/|$)"
+                },
+                "bounds": {
+                  "type": "object",
+                  "properties": {
+                    "origin": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "extent": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 5000
+          },
+          "total": {
+            "type": "number",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Read current-level actors, including name, label, class, path, location, rotation and scale. Filters are top-level arguments.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "actors with exact name, label, class, path, location, rotation, scale; total and truncated.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "level.set_actor_property",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Set a reflected property on an inspected actor; discover property names/types first.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1790,13 +3026,51 @@
           "value": null,
           "actor_name": "Example"
         }
+      },
+      "workflow": "scene",
+      "discovery": [
+        "level.inspect",
+        "object.describe"
+      ],
+      "verification_actions": [
+        "level.inspect",
+        "object.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "level.inspect",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Set a reflected property on an inspected actor; discover property names/types first.",
+        "required_arguments": [
+          "property",
+          "value"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native actor identity and reflected property mutation result.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "level.set_actor_transform",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Change an identified actor's location, rotation or scale.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1872,13 +3146,48 @@
           "transform": {},
           "actor_name": "Example"
         }
+      },
+      "workflow": "scene",
+      "discovery": [
+        "level.inspect"
+      ],
+      "verification_actions": [
+        "level.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "level.inspect",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Change an identified actor's location, rotation or scale.",
+        "required_arguments": [
+          "transform"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native actor identity and transform mutation result.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "level.spawn_actor",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Place an actor in the current world: supply exactly one of class (native/Blueprint class) or asset (existing placeable mesh/Blueprint/etc). This places scene content, not a Content Browser asset. Inspect level, source and label conflicts first.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1894,6 +3203,11 @@
             "type": "string",
             "minLength": 1,
             "pattern": "^/"
+          },
+          "asset": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/(?:Game|Engine)(?:/|$)"
           },
           "level": {
             "type": "string",
@@ -1939,17 +3253,84 @@
             ]
           }
         },
-        "required": [
-          "class"
-        ],
-        "additionalProperties": false
+        "required": [],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "class"
+            ]
+          },
+          {
+            "required": [
+              "asset"
+            ]
+          }
+        ]
       },
       "example": {
         "id": "level_spawn_actor",
         "action": "level.spawn_actor",
         "arguments": {
-          "class": "/Script/Engine.Actor"
+          "class": "/Script/Engine.Actor",
+          "actor_label": "ExampleActor",
+          "transform": {
+            "location": [
+              0,
+              0,
+              100
+            ]
+          }
         }
+      },
+      "workflow": "scene",
+      "discovery": [
+        "level.inspect",
+        "asset.search"
+      ],
+      "verification_actions": [
+        "level.inspect",
+        "asset.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "level.inspect",
+          "arguments": {}
+        },
+        {
+          "action": "asset.search",
+          "arguments": {
+            "path": "/Game",
+            "limit": 30
+          }
+        },
+        {
+          "action": "asset.search",
+          "arguments": {
+            "path": "/Engine/BasicShapes",
+            "limit": 50
+          }
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Place an actor in the current world: supply exactly one of class (native/Blueprint class) or asset (existing placeable mesh/Blueprint/etc). This places scene content, not a Content Browser asset. Inspect level, source and label conflicts first.",
+        "required_arguments": [],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Spawned actor identity and native state; verify its transform with level.inspect.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -2021,13 +3402,50 @@
           "metallic": 1,
           "roughness": 0.3
         }
+      },
+      "workflow": "materials",
+      "discovery": [
+        "content.list"
+      ],
+      "verification_actions": [
+        "material.inspect",
+        "asset.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "content.list",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Create a simple material with BaseColor, Metallic and Roughness; creation saves it.",
+        "required_arguments": [
+          "folder",
+          "name"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Created material asset_path; saves BaseColor, Metallic and Roughness parameters.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "material.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Read a material's scalar/vector parameters for value verification.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2056,13 +3474,121 @@
         "arguments": {
           "material": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "materials",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "class": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "parent": {},
+          "expression_count": {
+            "type": "number"
+          },
+          "scalar_parameters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "vector_parameters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "value": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 4,
+                  "maxItems": 4
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "static_switch_parameters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "value": {
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Read a material's scalar/vector parameters for value verification.",
+        "required_arguments": [
+          "material"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "path, class and named scalar_parameters/vector_parameters/static_switch_parameters with values; parent for instances.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "material_instance.create",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Create a material instance with an inspected parent material.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2105,13 +3631,46 @@
           "name": "Example",
           "parent": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "materials",
+      "discovery": [
+        "material.inspect"
+      ],
+      "verification_actions": [
+        "material.inspect",
+        "asset.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Create a material instance with an inspected parent material.",
+        "required_arguments": [
+          "folder",
+          "name",
+          "parent"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Created material instance asset_path and parent relationship.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "material_instance.set_parameters",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Set named scalar/vector parameters exposed by the parent material.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2163,6 +3722,37 @@
         "arguments": {
           "material_instance": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "materials",
+      "discovery": [
+        "material.inspect"
+      ],
+      "verification_actions": [
+        "material.inspect",
+        "asset.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Set named scalar/vector parameters exposed by the parent material.",
+        "required_arguments": [
+          "material_instance"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Names of changed scalar/vector/static switch parameters and material_instance identity; saves the instance.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -2207,13 +3797,45 @@
           "object": "/Game/Examples/Example.Example",
           "function": "Example"
         }
+      },
+      "workflow": "reflection",
+      "discovery": [
+        "object.describe_functions"
+      ],
+      "verification_actions": [
+        "object.inspect",
+        "level.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Invoke only runtime-allowlisted functions discovered with object.describe_functions.",
+        "required_arguments": [
+          "object",
+          "function"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native allowlisted function result; return shape depends on discovered function.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "object.describe",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Discover an object's reflected properties and types before reading or setting them.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2247,13 +3869,74 @@
         "arguments": {
           "object": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "reflection",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "object": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "class": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "properties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Discover an object's reflected properties and types before reading or setting them.",
+        "required_arguments": [
+          "object"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Object identity and reflected editor property metadata; use it to select readable/writable properties.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "object.describe_functions",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Discover runtime-allowlisted functions and argument schemas before object.call.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2287,6 +3970,32 @@
         "arguments": {
           "object": "/Game/Examples/Example.Example"
         }
+      },
+      "workflow": "reflection",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Discover runtime-allowlisted functions and argument schemas before object.call.",
+        "required_arguments": [
+          "object"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Runtime-allowlisted functions and their argument metadata.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -2340,13 +4049,62 @@
             "Example"
           ]
         }
+      },
+      "workflow": "reflection",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "object": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "class": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "properties": {
+            "type": "object"
+          },
+          "depth": {
+            "type": "number"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Read explicitly selected reflected editor properties.",
+        "required_arguments": [
+          "object",
+          "properties"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Exact object identity and requested reflected property values in properties.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "object.set",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Set discovered reflected editor properties; inspect current values and types first.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2383,6 +4141,38 @@
             "ExampleProperty": null
           }
         }
+      },
+      "workflow": "reflection",
+      "discovery": [
+        "object.describe",
+        "object.inspect"
+      ],
+      "verification_actions": [
+        "object.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Set discovered reflected editor properties; inspect current values and types first.",
+        "required_arguments": [
+          "object",
+          "properties"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native confirmation of changed reflected properties; read them back with object.inspect.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -2415,13 +4205,40 @@
         "id": "project_save",
         "action": "project.save",
         "arguments": {}
+      },
+      "workflow": null,
+      "discovery": [],
+      "verification_actions": [
+        "asset.inspect",
+        "level.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Persist level/assets explicitly; do not add this to inspection tasks.",
+        "required_arguments": [],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Native level/assets save confirmations.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "recipe.execute",
       "mutates": true,
       "mutating": true,
-      "description": "",
+      "description": "Execute a validated bounded recipe; it may mutate project state.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2448,13 +4265,42 @@
         "arguments": {
           "recipe": {}
         }
+      },
+      "workflow": null,
+      "discovery": [],
+      "verification_actions": [
+        "level.inspect",
+        "asset.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Execute a validated bounded recipe; it may mutate project state.",
+        "required_arguments": [
+          "recipe"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Per-command recipe outcomes and changed objects; partial/unknown outcomes require inspection.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "recipe.validate",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Validate a recipe without executing its changes.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2481,13 +4327,39 @@
         "arguments": {
           "recipe": {}
         }
+      },
+      "workflow": null,
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Validate a recipe without executing its changes.",
+        "required_arguments": [
+          "recipe"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Expanded recipe validation result without native mutations.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
       "name": "system.capabilities",
       "mutates": false,
       "mutating": false,
-      "description": "",
+      "description": "Read runtime availability and supported action names; this is not project-state inspection.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2507,6 +4379,30 @@
         "id": "system_capabilities",
         "action": "system.capabilities",
         "arguments": {}
+      },
+      "workflow": null,
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Read runtime availability and supported action names; this is not project-state inspection.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Runtime version, available action names and backend/graph availability.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     },
     {
@@ -2533,6 +4429,30 @@
         "id": "system_describe_actions",
         "action": "system.describe_actions",
         "arguments": {}
+      },
+      "workflow": null,
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Discover action argument schemas and mutation flags.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Canonical argument schemas, mutation flags and examples for registered actions.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
       }
     }
   ]
