@@ -4,11 +4,30 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from unreal_harness import AgentRun, FileExecutionTransport, UnrealExecutionError
 
 
 class AgentTransportTests(unittest.TestCase):
+    def test_mailbox_sharing_violation_retries_same_publication_with_pending_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            transport = FileExecutionTransport(directory, timeout=0.1, poll_interval=0.001)
+            replace = Path.replace
+            attempts = []
+            def transient_replace(source, target):
+                if target == transport.input_path:
+                    attempts.append(json.loads(source.read_text(encoding='utf-8'))['run_id'])
+                    if len(attempts) <= 2:
+                        raise PermissionError('Sharing violation')
+                return replace(source, target)
+            with patch.object(Path, 'replace', transient_replace), self.assertRaisesRegex(UnrealExecutionError, 'status is unknown'):
+                transport.submit({'commands': []})
+            self.assertEqual(len(attempts), 3)
+            self.assertEqual(len(set(attempts)), 1)
+            self.assertEqual(json.loads(transport.input_path.read_text())['run_id'], attempts[0])
+            self.assertEqual(json.loads(transport.pending_path.read_text())['run_id'], attempts[0])
+
     def test_agent_reserves_mailbox_while_model_plans(self):
         with tempfile.TemporaryDirectory() as directory:
             transport = FileExecutionTransport(directory, timeout=1, poll_interval=0.001)
@@ -71,7 +90,12 @@ class AgentTransportTests(unittest.TestCase):
             transport.result_path.write_text(json.dumps({"run_id": old["run_id"], "success": True, "commands": []}))
             def watcher():
                 for _ in range(200):
-                    document = json.loads(transport.input_path.read_text())
+                    try:
+                        document = json.loads(transport.input_path.read_text())
+                    except (OSError, ValueError):
+                        # Windows can briefly deny reads during atomic replacement.
+                        time.sleep(0.005)
+                        continue
                     if document["run_id"] != old["run_id"]:
                         transport.result_path.write_text(json.dumps({"run_id": document["run_id"], "success": True, "commands": []}))
                         return

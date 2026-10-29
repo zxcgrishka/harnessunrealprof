@@ -8,19 +8,23 @@ from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError
 
 
 class ProviderContractTests(unittest.TestCase):
-    def test_retries_with_json_schema_when_server_rejects_json_object(self):
-        planner = OpenAICompatiblePlanner(model="test")
+    def setUp(self):
+        OpenAICompatiblePlanner.CAPABILITY_CACHE.clear()
+        OpenAICompatiblePlanner.FORMAT_REJECTION_CACHE.clear()
+
+    def test_falls_back_to_json_object_when_server_rejects_schema(self):
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model="test")
         unsupported = HTTPError(
             "http://localhost/chat/completions", 400, "Bad Request", {},
-            BytesIO(b'{"error":"response_format.type must be json_schema or text"}'),
+            BytesIO(b'{"error":"response_format.type must be json_object or text"}'),
         )
         response = {"choices": [{"message": {"content": '{"commands": [{"id":"read","action":"level.inspect","arguments":{}}]}'}}]}
         with patch.object(planner, "_request", side_effect=[unsupported, response]) as request:
             self.assertEqual(planner("inspect", {"capabilities": {"actions": ["level.inspect"]}}), {"commands": [{"id": "read", "action": "level.inspect", "arguments": {}}]})
         self.assertIn("response_format", request.call_args_list[0].args[0])
         retry_format = request.call_args_list[1].args[0]["response_format"]
-        self.assertEqual(retry_format["type"], "json_schema")
-        self.assertEqual(retry_format["json_schema"]["schema"]["properties"]["commands"]["items"]["properties"]["action"]["enum"], ["level.inspect"])
+        self.assertEqual(retry_format["type"], "json_object")
+        self.assertEqual(request.call_args_list[0].args[0]["response_format"]["json_schema"]["schema"]["properties"]["commands"]["items"]["oneOf"][0]["properties"]["action"]["enum"], ["level.inspect"])
 
     def test_valid_plan_accepts_ordered_dependencies(self):
         OpenAICompatiblePlanner.validate_plan(
@@ -61,7 +65,7 @@ class ProviderContractTests(unittest.TestCase):
             )
 
     def test_verification_planner_rejects_mutating_actions(self):
-        planner = OpenAICompatiblePlanner(model="test")
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model="test")
         response = {"choices": [{"message": {"content": json.dumps({"commands": [{"id": "save", "action": "project.save", "arguments": {"save_assets": True}}], "assertions": [{"command_id": "save", "path": "$.success", "operator": "equals", "value": True}]})}}]}
         with patch.object(planner, "_request", return_value=response):
             with self.assertRaisesRegex(ProviderError, "Read-only plans"):

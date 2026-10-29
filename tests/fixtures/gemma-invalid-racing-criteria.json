@@ -1,0 +1,22 @@
+{
+  "status": "ready",
+  "goal": "Create a simplified racing game prototype by setting up basic track geometry, player movement logic and a finish line detection mechanism.",
+  "criteria": [
+    {
+      "id": "check_actors",
+      "description": "Verify the presence of key environment actors for track setup.",
+      "command": {"id": "level.inspect", "action": "level.inspect", "arguments": {}},
+      "path": "actors[*].label",
+      "operator": "contains",
+      "value": {"contains": ["DirectionalLight", "StaticMeshActor"]}
+    },
+    {
+      "id": "check_movement_components",
+      "description": "Check for existing Character or Pawn actors suitable for player movement.",
+      "command": {"id": "level.inspect", "action": "level.inspect", "arguments": {}},
+      "path": "actors[*].class",
+      "operator": "contains",
+      "value": {"contains": ["Character", "/Game/Blueprints/BP_PlayerCar"]}
+    }
+  ]
+}

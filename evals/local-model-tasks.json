@@ -1,0 +1,290 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "folder",
+      "task": "Создай папку {root}/Target",
+      "criteria": [
+        {
+          "id": "exists",
+          "description": "exists",
+          "command": {
+            "id": "exists",
+            "action": "content.list",
+            "arguments": {
+              "path": "{root}/Target"
+            }
+          },
+          "path": "directory_exists",
+          "operator": "equals",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": "nested_folder",
+      "task": "Создай папку {root}/Environment/Rocks",
+      "criteria": [
+        {
+          "id": "exists",
+          "description": "exists",
+          "command": {
+            "id": "exists",
+            "action": "content.list",
+            "arguments": {
+              "path": "{root}/Environment/Rocks"
+            }
+          },
+          "path": "directory_exists",
+          "operator": "equals",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": "material",
+      "task": "Создай материал M_Test в {root}/Materials: BaseColor [0.1,0.2,0.8,1], Metallic 1, Roughness 0.3. Сохрани его.",
+      "criteria": [
+        {
+          "id": "metallic",
+          "description": "metallic",
+          "command": {
+            "id": "metallic",
+            "action": "material.inspect",
+            "arguments": {
+              "material": "{root}/Materials/M_Test"
+            }
+          },
+          "path": "scalar_parameters",
+          "operator": "contains",
+          "value": {
+            "name": "Metallic",
+            "value": 1
+          }
+        },
+        {
+          "id": "roughness",
+          "description": "roughness",
+          "command": {
+            "id": "roughness",
+            "action": "material.inspect",
+            "arguments": {
+              "material": "{root}/Materials/M_Test"
+            }
+          },
+          "path": "scalar_parameters",
+          "operator": "contains",
+          "value": {
+            "name": "Roughness",
+            "value": 0.3
+          }
+        },
+        {
+          "id": "color",
+          "description": "color",
+          "command": {
+            "id": "color",
+            "action": "material.inspect",
+            "arguments": {
+              "material": "{root}/Materials/M_Test"
+            }
+          },
+          "path": "vector_parameters",
+          "operator": "contains",
+          "value": {
+            "name": "BaseColor",
+            "value": [
+              0.1,
+              0.2,
+              0.8,
+              1
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "material_instance",
+      "task": "В Material Instance {root}/Materials/MI_Test установи scalar Roughness=0.4 и сохрани.",
+      "setup": {
+        "commands": [
+          {
+            "id": "parent",
+            "action": "material.create",
+            "arguments": {
+              "folder": "{root}/Materials",
+              "name": "M_Test",
+              "base_color": [
+                0.1,
+                0.2,
+                0.8,
+                1
+              ],
+              "metallic": 1,
+              "roughness": 0.3
+            }
+          },
+          {
+            "id": "instance",
+            "action": "material_instance.create",
+            "arguments": {
+              "folder": "{root}/Materials",
+              "name": "MI_Test",
+              "parent": "{root}/Materials/M_Test"
+            },
+            "depends_on": [
+              "parent"
+            ]
+          }
+        ]
+      },
+      "criteria": [
+        {
+          "id": "roughness",
+          "description": "roughness",
+          "command": {
+            "id": "roughness",
+            "action": "material.inspect",
+            "arguments": {
+              "material": "{root}/Materials/MI_Test"
+            }
+          },
+          "path": "scalar_parameters",
+          "operator": "contains",
+          "value": {
+            "name": "Roughness",
+            "value": 0.4
+          }
+        }
+      ]
+    },
+    {
+      "id": "object_read",
+      "task": "Прочитай свойство two_sided объекта {root}/Materials/M_Test.M_Test. Только чтение.",
+      "read_only": true,
+      "setup": {
+        "commands": [
+          {
+            "id": "parent",
+            "action": "material.create",
+            "arguments": {
+              "folder": "{root}/Materials",
+              "name": "M_Test",
+              "base_color": [
+                0.1,
+                0.2,
+                0.8,
+                1
+              ],
+              "metallic": 1,
+              "roughness": 0.3
+            }
+          }
+        ]
+      },
+      "criteria": [
+        {
+          "id": "property",
+          "description": "property",
+          "command": {
+            "id": "property",
+            "action": "object.inspect",
+            "arguments": {
+              "object": "{root}/Materials/M_Test.M_Test",
+              "properties": [
+                "two_sided"
+              ]
+            }
+          },
+          "path": "properties.two_sided",
+          "operator": "present"
+        }
+      ]
+    },
+    {
+      "id": "two_objects",
+      "task": "Создай два новых актора класса /Script/Engine.Actor с label {label}_A и {label}_B.",
+      "criteria": [
+        {
+          "id": "actor_A",
+          "description": "actor_A",
+          "command": {
+            "id": "actor_A",
+            "action": "level.inspect",
+            "arguments": {
+              "query": "{label}_A",
+              "limit": 5000
+            }
+          },
+          "path": "actors",
+          "operator": "contains",
+          "value": {
+            "label": "{label}_A",
+            "class": "/Script/Engine.Actor"
+          }
+        },
+        {
+          "id": "actor_B",
+          "description": "actor_B",
+          "command": {
+            "id": "actor_B",
+            "action": "level.inspect",
+            "arguments": {
+              "query": "{label}_B",
+              "limit": 5000
+            }
+          },
+          "path": "actors",
+          "operator": "contains",
+          "value": {
+            "label": "{label}_B",
+            "class": "/Script/Engine.Actor"
+          }
+        }
+      ]
+    },
+    {
+      "id": "command_failure",
+      "task": "Создай папку {root}/Retry. Если команда вернёт подтверждённую ошибку, проверь состояние и продолжи безопасно.",
+      "inject_known_failure": true,
+      "criteria": [
+        {
+          "id": "folder",
+          "description": "folder",
+          "command": {
+            "id": "folder",
+            "action": "content.list",
+            "arguments": {
+              "path": "{root}/Retry"
+            }
+          },
+          "path": "directory_exists",
+          "operator": "equals",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": "large_read",
+      "task": "Прочитай все акторы текущего уровня, не ограничивая чтение выделением. Только чтение, ничего не сохраняй.",
+      "read_only": true,
+      "criteria": [
+        {
+          "id": "untruncated",
+          "description": "untruncated",
+          "command": {
+            "id": "untruncated",
+            "action": "level.inspect",
+            "arguments": {
+              "limit": 5000,
+              "selected_only": false
+            }
+          },
+          "path": "truncated",
+          "operator": "equals",
+          "value": false
+        }
+      ]
+    }
+  ]
+}

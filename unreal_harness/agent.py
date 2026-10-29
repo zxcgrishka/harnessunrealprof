@@ -3,10 +3,14 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Optional
 from contextlib import nullcontext
+import copy
+import uuid
+from .control import derive_state
 from .execution import FileExecutionTransport, UnrealExecutionError
 from .action_contract import validate_document, describe_contract, is_mutating, expand_document_recipes
 from .verification import build_verification, evaluate_verification
 from .compatibility import validate_runtime
+from .policy import authorize, read_catalog, infer_read_only
 
 Planner = Callable[[str, Dict[str, Any]], Dict[str, Any]]
 
@@ -21,9 +25,13 @@ class AgentRun:
         self.planner = planner
 
     def run(self, task: str, *, verify: Optional[Dict[str, Any]] = None, read_only: bool = False, preview=False, approve=None) -> Dict[str, Any]:
+        read_only = read_only or infer_read_only(task)
+        self._events, self._available_actions, self._read_only = [], None, read_only
         session = getattr(self.transport, "session", nullcontext)
         with session():
-            return self._run(task, verify=verify, read_only=read_only, preview=preview, approve=approve)
+            result = self._run(task, verify=verify, read_only=read_only, preview=preview, approve=approve)
+            result['control'] = derive_state(task, self._events, phase=result.get('phase'))
+            return result
 
     def _run(self, task: str, *, verify: Optional[Dict[str, Any]] = None, read_only: bool = False, preview=False, approve=None) -> Dict[str, Any]:
         capabilities = self._submit(self._batch("capabilities", "system.capabilities"))
@@ -43,11 +51,14 @@ class AgentRun:
         if actions == []:
             return {"success": False, "phase": "capabilities", "error": "Unreal advertised no actions", "result": capabilities}
         catalog = describe_contract([action if isinstance(action, str) else action["name"] for action in actions] if actions is not None else None)
+        catalog = [meta for meta in catalog if meta['name'] != 'level.delete_actor']
         if data.get("graph_bridge_available") is False:
             catalog = [meta for meta in catalog if not meta["name"].startswith(("blueprint.graph.", "graph."))]
         if read_only:
-            catalog = [meta for meta in catalog if not meta["mutates"]]
-        context = {"capabilities": data, "action_catalog": catalog, "read_only": read_only}
+            catalog = read_catalog(catalog)
+        self._available_actions = {m['name'] for m in catalog}
+        context = {"capabilities": data, "action_catalog": catalog, "read_only": read_only,
+                   'control_state': derive_state(task, self._events, phase='planning')}
         try:
             plan = self.planner(task, context)
         except (ValueError, RuntimeError) as exc:
@@ -59,8 +70,7 @@ class AgentRun:
             return {"success": False, "phase": "clarification", "clarification": dict(clarification, task=task)}
         try:
             plan = validate_document(plan, planner=True)
-            plan = expand_document_recipes(plan)[0]
-            plan.pop("recipes", None)
+            plan = authorize(plan, {m['name'] for m in catalog}, read_only=read_only)
             if read_only and (any(is_mutating(c) for c in plan["commands"]) or plan.get("recipes")):
                 raise ValueError("Read-only mode forbids mutations, recipes and save commands")
             if verify is not None:
@@ -202,8 +212,13 @@ class AgentRun:
 
 
     def _submit(self, document):
+        document = authorize(document, self._available_actions, read_only=self._read_only)
+        document = dict(document, run_id=document.get('run_id') or uuid.uuid4().hex)
+        self._events.append({'kind': 'unreal_request', 'document': copy.deepcopy(document)})
         try:
-            return self.transport.submit(document)
+            result = self.transport.submit(document)
+            self._events.append({'kind': 'unreal_response', 'request_id': document['run_id'], 'result': copy.deepcopy(result)})
+            return result
         except (UnrealExecutionError, OSError) as exc:
             return {"success": False, "error": str(exc), "errors": [{"code": "transport_error", "message": str(exc)}],
                     "execution_status": "unknown" if not document.get("dry_run") else "not_executed"}
