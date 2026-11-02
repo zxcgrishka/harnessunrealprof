@@ -1,0 +1,148 @@
+"""Result-type compatibility and lossless projection repair before criteria freeze."""
+import copy
+from .action_contract import ACTION_METADATA, check
+
+
+def result_hints(schema, prefix='', depth=0):
+    """Compact path/type hints; [] denotes a numeric index, never JSONPath."""
+    kind = schema.get('type', 'dynamic')
+    hints = {prefix: kind} if prefix else {}
+    if depth < 3 and kind == 'object':
+        for name, child in schema.get('properties', {}).items():
+            hints.update(result_hints(child, (prefix + '.' if prefix else '') + name, depth + 1))
+    elif depth < 3 and kind == 'array':
+        hints.update(result_hints(schema.get('items', {}), prefix + '[]', depth + 1))
+    return hints
+
+
+def result_field(action, path):
+    schema = ACTION_METADATA.get(action, {}).get('result_schema', {})
+    parent, key = None, None
+    for part in path.split('.') if path else []:
+        parent, key = schema, part
+        kind = schema.get('type')
+        if kind == 'object':
+            if part in schema.get('properties', {}):
+                schema = schema['properties'][part]
+            elif isinstance(schema.get('additionalProperties'), dict):
+                schema = schema['additionalProperties']
+            elif schema.get('additionalProperties') is False:
+                raise ValueError('Unknown result field: ' + path)
+            else:
+                return {}, parent, key
+        elif kind == 'array' and part.isdigit():
+            if int(part) >= schema.get('maxItems', float('inf')):
+                raise ValueError('Result index outside schema bounds: ' + path)
+            schema = schema.get('items', {})
+        elif kind is None:
+            return {}, parent, key
+        else:
+            raise ValueError('Cannot traverse a scalar result field: ' + path)
+    return schema, parent, key
+
+
+def subset_schema(schema):
+    if isinstance(schema, list):
+        return [subset_schema(v) for v in schema]
+    if not isinstance(schema, dict):
+        return schema
+    result = {k: subset_schema(v) for k, v in schema.items() if k != 'required'}
+    # JSON numeric comparisons allow 2.0 to match an integer result 2.
+    if result.get('type') == 'integer':
+        result['type'] = 'number'
+    return result
+
+
+def normalize_projections(preparation, record=None):
+    for criterion in preparation.get('criteria', []) if isinstance(preparation, dict) and isinstance(preparation.get('criteria'), list) else []:
+        if not isinstance(criterion, dict):
+            continue
+        path = criterion.get('path')
+        command = criterion.get('command', {})
+        if not isinstance(path, str) or not isinstance(command, dict):
+            continue
+        if criterion.get('operator') == 'contains':
+            try:
+                schema, _, _ = result_field(command.get('action'), path)
+                candidates = []
+                def find_arrays(current, prefix, depth=0):
+                    if depth > 2 or current.get('type') != 'object':
+                        return
+                    for name, child in current.get('properties', {}).items():
+                        candidate = (prefix + '.' if prefix else '') + name
+                        if child.get('type') == 'array':
+                            try:
+                                check(criterion.get('value'), subset_schema(child.get('items', {})), 'collection item', allow_refs=False)
+                            except ValueError:
+                                continue
+                            candidates.append(candidate)
+                        elif child.get('type') == 'object':
+                            find_arrays(child, candidate, depth + 1)
+                find_arrays(schema, path)
+                if len(candidates) == 1:
+                    criterion['path'] = candidates[0]
+                    if record:
+                        record({'kind': 'model_normalization', 'criterion_id': criterion.get('id'),
+                                'comparison_projection': {'from': path, 'to': candidates[0]},
+                                'preserved_value': copy.deepcopy(criterion.get('value'))})
+            except ValueError:
+                pass
+            continue
+        if criterion.get('operator') != 'equals' or not isinstance(criterion.get('value'), dict):
+            continue
+        try:
+            schema, parent, key = result_field(command.get('action'), path)
+            if schema.get('type') in (None, 'object') or not parent or parent.get('type') != 'object' or key not in criterion['value']:
+                continue
+            # Every expected constraint must remain; never drop class/name/value.
+            check(criterion['value'], subset_schema(parent), 'comparison parent', allow_refs=False)
+        except ValueError:
+            continue
+        corrected = path.rsplit('.', 1)[0] if '.' in path else ''
+        criterion['path'] = corrected
+        if record:
+            record({'kind': 'model_normalization', 'criterion_id': criterion.get('id'),
+                    'comparison_projection': {'from': path, 'to': corrected}, 'preserved_value': copy.deepcopy(criterion['value'])})
+
+
+def validate_comparison_type(criterion):
+    schema, _, _ = result_field(criterion['command']['action'], criterion['path'])
+    kind, operator = schema.get('type'), criterion['operator']
+    if operator == 'contains':
+        if kind is not None and kind != 'array':
+            raise ValueError('contains requires an array result; ' + criterion['path'] + ' is ' + kind)
+        schema = schema.get('items', {})
+    elif operator in {'gte', 'lte'}:
+        if kind is not None and kind not in {'integer', 'number'}:
+            raise ValueError('Numeric comparison requires a numeric result field: ' + criterion['path'])
+        return
+    elif operator in {'exists', 'present'}:
+        return
+    if operator in {'equals', 'contains'}:
+        check(criterion.get('value'), subset_schema(schema), 'Expected value at ' + criterion['path'], allow_refs=False)
+
+
+def incompatible_subsets(left, right):
+    if isinstance(left, dict) and isinstance(right, dict):
+        return any(incompatible_subsets(left[key], right[key]) for key in left.keys() & right.keys())
+    return left != right
+
+
+def comparison_conflicts(criteria):
+    """Reject contradictory equals predicates on the same isolated read field."""
+    import json
+    seen, issues = {}, []
+    for criterion in criteria:
+        if not isinstance(criterion, dict) or criterion.get('operator') != 'equals':
+            continue
+        command = criterion.get('command', {})
+        if not isinstance(command, dict):
+            continue
+        key = (command.get('action'), json.dumps(command.get('arguments', {}), sort_keys=True), criterion.get('path'))
+        for previous in seen.get(key, []):
+            if incompatible_subsets(previous.get('value'), criterion.get('value')):
+                issues.append({'id': criterion.get('id'), 'error':
+                    'Contradictory equals criteria ' + str(previous.get('id')) + ' and ' + str(criterion.get('id')) +
+                    ' require different values at the same read/path. For unordered objects use contains on the collection with each exact identity; alternatively inspect each identity with its own filter. Preserve every required object and predicate.'})
+        seen.setdefault(key, []).append(criterion)
+    return issues
