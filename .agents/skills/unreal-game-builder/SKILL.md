@@ -47,6 +47,6 @@ Unreal 5.8 can expose its own experimental MCP server when `ModelContextProtocol
 - Never edit `.uasset` or `.umap` files directly.
 - Never invent actions, operations, node kinds, properties, assets, or pin names.
 - Do not add arbitrary Python or shell execution to command JSON.
-- Require confirmation immediately before deletion, replacement, or a large change to existing objects. The distributed harness intentionally omits deletion and Blueprint replacement.
+- Require confirmation immediately before deletion, replacement, or a large change to existing objects. Only single loaded actor deletion is supported, via the operator confirmation flow. Asset deletion, mass deletion and Blueprint replacement are unavailable.
 - Preserve existing assets. Never set `replace_existing` automatically.
 - If `result.json` does not update, ask the user to confirm Unreal Editor is open and the Output Log contains `[AI WATCHER] Watcher started`.
