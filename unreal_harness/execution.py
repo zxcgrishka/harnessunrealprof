@@ -146,8 +146,17 @@ class FileExecutionTransport:
         pending_temporary = self.pending_path.with_suffix(".tmp")
         pending_temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         pending_temporary.replace(self.pending_path)
-        temporary.replace(self.input_path)
         deadline = time.monotonic() + duration
+        # Windows readers can briefly prevent replacement of the mailbox.
+        # Retry publication of this same run_id, never native execution.
+        while True:
+            try:
+                temporary.replace(self.input_path)
+                break
+            except PermissionError as exc:
+                if time.monotonic() >= deadline:
+                    raise UnrealExecutionError('Could not publish Unreal request; pending request retained at ' + str(self.pending_path)) from exc
+                time.sleep(min(self.poll_interval, max(0, deadline - time.monotonic())))
         while time.monotonic() < deadline:
             state = self._state(self.result_path)
             if state != before:

@@ -37,7 +37,7 @@ class ProtocolLifecycleTests(unittest.TestCase):
         thread.start()
         try:
             with tempfile.TemporaryDirectory() as root:
-                planner = OpenAICompatiblePlanner(endpoint="http://127.0.0.1:{}/v1".format(server.server_port), model="fixture", api_key="test-secret")
+                planner = OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, endpoint="http://127.0.0.1:{}/v1".format(server.server_port), model="fixture", api_key="test-secret")
                 result = TaskAgent(World(root), planner).run("Создай папку /Game/Target")
                 self.assertTrue(result["success"], result)
                 state = load_task(root, result["task_id"])
@@ -58,12 +58,12 @@ class ProtocolLifecycleTests(unittest.TestCase):
     def test_model_timeout_and_invalid_port_rejected_before_network(self):
         for value in (0, -1, float("nan"), float("inf")):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                OpenAICompatiblePlanner(model="fixture", timeout=value)
+                OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="fixture", timeout=value)
         with self.assertRaises(ProviderError):
-            OpenAICompatiblePlanner(model="fixture", endpoint="http://localhost:invalid")
+            OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="fixture", endpoint="http://localhost:invalid")
 
     def test_network_failure_has_trace_event(self):
-        planner = OpenAICompatiblePlanner(model="fixture")
+        planner = OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="fixture")
         events = []
         planner.trace_callback = events.append
         with patch.object(planner, "_request", side_effect=URLError("offline")), self.assertRaises(ProviderError):
@@ -72,7 +72,7 @@ class ProtocolLifecycleTests(unittest.TestCase):
 
     def test_unexpected_planner_failure_still_finalizes_checkpoint(self):
         with tempfile.TemporaryDirectory() as root:
-            planner = OpenAICompatiblePlanner(model="fixture")
+            planner = OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="fixture")
             with patch.object(planner, "next_step", side_effect=IndexError("broken adapter")):
                 result = TaskAgent(World(root), planner).run("inspect")
             self.assertFalse(result["success"])

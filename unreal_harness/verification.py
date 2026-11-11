@@ -108,13 +108,21 @@ def build_verification(plan, executed):
             probe_action = "object.inspect"
             probe_args = {"object": args["object"], "properties": list(args["properties"])}
             expected = {"properties": args["properties"]}
-        elif name in {"level.spawn_actor", "level.set_actor_transform"}:
+        elif name in {"level.spawn_actor", "level.create_primitive", "level.set_actor_transform"}:
             actor_name = data.get("actor_name", data.get("name"))
             if not actor_name:
                 uncovered.append(command["id"] + ": missing actor identity")
                 continue
             probe_action, probe_args = "level.inspect", {"query": actor_name, "limit": 5000}
             expected = {"actor_name": actor_name, "transform": args.get("transform", {})}
+            if name == 'level.create_primitive':
+                from .action_contract import PRIMITIVE_ASSETS
+                expected['static_mesh'] = PRIMITIVE_ASSETS[args['shape']]
+            if name == 'level.spawn_actor' and args.get('asset'):
+                if data.get('source_asset_class') == '/Script/Engine.StaticMesh':
+                    expected['static_mesh'] = data.get('source_asset', args['asset'])
+                else:
+                    uncovered.append(command['id'] + ': source asset binding requires explicit type-specific verification')
         elif name == "level.set_actor_property":
             probe_action, probe_args = "object.inspect", {"object": data["actor"], "properties": [args["property"]]}
             expected = {"properties": {args["property"]: args["value"]}}
@@ -154,6 +162,9 @@ def evaluate_verification(result, checks):
             valid = valid and actor is not None
             if actor:
                 valid = valid and all(equivalent(actor.get(k), v) for k, v in expected["transform"].items())
+                if 'static_mesh' in expected:
+                    actual_mesh = actor.get('static_mesh')
+                    valid = valid and isinstance(actual_mesh, str) and actual_mesh.split('.')[0] == expected['static_mesh'].split('.')[0]
         elif "operations" in expected:
             components = {c.get("name", "").removesuffix("_GEN_VARIABLE"): c for c in data.get("components", [])}
             final_operations = {}
