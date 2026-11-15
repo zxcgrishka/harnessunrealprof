@@ -75,7 +75,7 @@ def build_document(args: argparse.Namespace) -> dict[str, Any]:
         if args.asset_class is not None: arguments["class"] = args.asset_class
     elif command_name == "spawn-actor":
         action = "level.spawn_actor"
-        arguments = {"level": args.level, "class": args.actor_class, "transform": {"location": args.location}}
+        arguments = {"level": args.level, **({'asset': args.asset} if args.asset else {'class': args.actor_class}), "transform": {"location": args.location}}
         if args.rotation is not None: arguments["transform"]["rotation"] = args.rotation
         if args.scale is not None: arguments["transform"]["scale"] = args.scale
         if args.actor_label is not None: arguments["actor_label"] = args.actor_label
@@ -115,7 +115,14 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=_positive_timeout, default=5.0)
     p = command("inspect-level"); p.add_argument("--query"); p.add_argument("--class", dest="class_name"); p.add_argument("--selected-only", action="store_true"); p.add_argument("--limit", type=int, default=200)
     p = command("list-assets"); p.add_argument("--path", default="/Game"); p.add_argument("--recursive", action=argparse.BooleanOptionalAction, default=True); p.add_argument("--query"); p.add_argument("--class", dest="asset_class"); p.add_argument("--limit", type=int, default=200); p.add_argument("--offset", type=int, default=0)
-    p = command("spawn-actor"); p.add_argument("--level", default="current"); p.add_argument("--class", dest="actor_class", required=True); p.add_argument("--actor-label"); p.add_argument("--location", type=_vector, required=True); p.add_argument("--rotation", type=_vector); p.add_argument("--scale", type=_vector); p.add_argument("--save", action="store_true")
+    p = command("spawn-actor"); p.add_argument("--level", default="current")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--class', dest='actor_class'); source.add_argument('--asset')
+    p.add_argument("--actor-label"); p.add_argument("--location", type=_vector, required=True); p.add_argument("--rotation", type=_vector); p.add_argument("--scale", type=_vector); p.add_argument("--save", action="store_true")
+    p = command("delete-actor")
+    target = p.add_mutually_exclusive_group(required=True)
+    target.add_argument("--actor-label", help="Exact Outliner label (must be unique)")
+    target.add_argument("--actor-path", help="Exact loaded actor object path")
     p = command("create-blueprint"); p.add_argument("--folder", required=True); p.add_argument("--name", required=True); p.add_argument("--parent-class", default="/Script/Engine.Actor"); p.add_argument("--save", action="store_true")
     p = command("create-material"); p.add_argument("--folder", required=True); p.add_argument("--name", required=True); p.add_argument("--base-color", type=_json_value, default=[1.0, 1.0, 1.0, 1.0]); p.add_argument("--metallic", type=float, default=0.0); p.add_argument("--roughness", type=float, default=0.5); p.add_argument("--save", action="store_true")
     p = command("set-property"); p.add_argument("--actor-label", required=True); p.add_argument("--property", required=True); p.add_argument("--value", type=_json_value, required=True); p.add_argument("--save", action="store_true")
@@ -127,19 +134,29 @@ def make_parser() -> argparse.ArgumentParser:
         if name != "chat":
             p.add_argument("task" if name == "ask" else "task_id")
         p.add_argument("--model"); p.add_argument("--endpoint"); p.add_argument("--api-key")
+        p.add_argument('--model-profile', type=_json_value, help='Validated local model profile JSON; interactive UI: /profile')
         p.add_argument("--json", action="store_true", help="Print full machine-readable report instead of a summary")
         p.add_argument("--read-only", action="store_true", help="Forbid any mutation or save in the generated plan")
         p.add_argument("--verify-json", help="Read-only verification document for tasks without automatic read-back")
         p.add_argument("--max-corrections", type=int, default=2, choices=range(3))
-        p.add_argument("--llm-timeout", type=_positive_timeout, default=120.0, help="Timeout for each model request, separate from Unreal response timeout")
+        p.add_argument("--llm-timeout", type=_positive_timeout, default=300.0, help="Timeout for each model request, separate from Unreal response timeout")
         p.add_argument("--max-steps", type=int, choices=range(2, 31), default=8)
         p.add_argument("--max-commands", type=int, choices=range(1, 201), default=80)
-        p.add_argument("--task-timeout", type=_positive_timeout, default=300.0)
+        p.add_argument("--task-timeout", type=_positive_timeout, default=900.0)
         p.add_argument("--hooks", help="Explicit path to a local lifecycle hook configuration")
         p.add_argument("--single-pass", action="store_true", help="Use the original single-plan workflow")
         if name in {"ask", "chat"}:
             p.add_argument("--session", help="Task ID providing context for a new request")
     p = command("tasks"); p.add_argument("--task-id"); p.add_argument("--json", action="store_true")
+    p = command("diagnose"); p.add_argument("--task-id")
+    p = command("memory")
+    p.add_argument("--query", default=""); p.add_argument("--task-id")
+    p.add_argument("--events", action="store_true"); p.add_argument("--import-checkpoints", action="store_true")
+    p.add_argument("--field"); p.add_argument("--event-seq", type=int)
+    p.add_argument("--archive", action="store_true", help="Search full archive or read a pageable event")
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--before-seq", type=int); p.add_argument("--kind")
+    p.add_argument("--limit", type=int, choices=range(1, 51), default=10)
     return parser
 
 
@@ -205,8 +222,12 @@ def _human_summary(result: dict[str, Any]) -> str:
             lines.append("{}: {}".format(command["action"], path))
         if "total" in data:
             lines.append("{}: {} found{}".format(command["action"], data["total"], " (output truncated)" if data.get("truncated") else ""))
-        for actor in data.get("actors", []):
+        actors = data.get("actors", [])
+        shown = actors if result.get("success") else actors[:10]
+        for actor in shown:
             lines.append("{}: location {}".format(actor.get("label", actor.get("name")), actor.get("location")))
+        if len(shown) < len(actors):
+            lines.append("… {} more actors; full observations are in the task audit.".format(len(actors) - len(shown)))
     if result.get("task_id"):
         lines.append("Task ID: " + result["task_id"])
     changed = result.get("changed_objects", runtime.get("changed_objects", []))
@@ -216,6 +237,8 @@ def _human_summary(result: dict[str, Any]) -> str:
             lines.append("Review these objects before retrying.")
     if result.get("audit_path", runtime.get("audit_path")):
         lines.append("Audit: " + result.get("audit_path", runtime.get("audit_path")))
+    if result.get("diagnostics_path"):
+        lines.append("Диагностика: " + result["diagnostics_path"])
     for item in result.get("acceptance", []):
         lines.append("{}: {}".format("PASS" if item["success"] else "FAIL", item["description"]))
     return "\n".join(lines)
@@ -267,6 +290,41 @@ def _chat(args, agent, verification):
             session = result["task_id"]
 
 
+def delete_actor(transport, selector, confirm):
+    """Resolve and show the exact actor before authorizing one standalone deletion."""
+    with transport.session():
+        observed = transport.submit({'commands': [_command('level.inspect', dict(selector, limit=2), 'target')]})
+        if not observed.get('success'):
+            return observed
+        data = observed['commands'][0]['data']
+        if data.get('total') != 1 or len(data.get('actors', [])) != 1:
+            return {'success': False, 'phase': 'inspect', 'error': 'Цель не найдена или совпадает с несколькими акторами.'}
+        actor = data['actors'][0]
+        path = actor['path']
+        document = {'commands': [_command('level.delete_actor', {'actor_path': path, 'confirmed': True}, 'delete')]}
+        preview = transport.submit(dict(document, dry_run=True))
+        if not preview.get('success'):
+            return preview
+        if not confirm(actor):
+            return {'success': False, 'phase': 'cancelled', 'error': 'Удаление отменено.'}
+        result = transport.submit(document)
+        if not result.get('success'):
+            return result
+        verification = transport.submit({'commands': [_command('level.inspect', {'actor_path': path, 'limit': 1}, 'check')]})
+        verified = verification.get('success') is True and verification['commands'][0]['data'].get('total') == 0
+        return {**result, 'success': verified, 'phase': 'verify',
+                **({} if verified else {'error': 'Не удалось подтвердить отсутствие актора после удаления.'}),
+                'verification': verification}
+
+
+def _confirm_actor_deletion(actor):
+    print(f"Удалить {actor.get('label')} ({actor.get('class')})?\n{actor['path']}")
+    try:
+        return input("Для удаления введите ДА: ").strip() == 'ДА'
+    except EOFError:
+        return False
+
+
 def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., Any] = FileExecutionTransport, result_callback=None, progress_callback=None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments or arguments[0] == "start":
@@ -275,6 +333,19 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
     parser = make_parser()
     try:
         args = parser.parse_args(arguments)
+        if args.command in {'ask', 'resume', 'chat'} and args.model_profile is not None:
+            from .model_profile import profile as validate_profile
+            raw_profile = args.model_profile
+            configured = validate_profile(raw_profile)
+            explicit = {word.split('=', 1)[0] for word in arguments if word.startswith('--')}
+            for key, flag, attribute in [('max_steps', '--max-steps', 'max_steps'), ('max_commands', '--max-commands', 'max_commands'),
+                                          ('task_timeout', '--task-timeout', 'task_timeout'), ('unreal_timeout', '--timeout', 'timeout')]:
+                if key in raw_profile and flag not in explicit:
+                    setattr(args, attribute, configured[key])
+            args.model_profile = dict(raw_profile)
+            for key, flag, value in [('timeout', '--llm-timeout', args.llm_timeout), ('max_corrections', '--max-corrections', args.max_corrections)]:
+                if flag in explicit:
+                    args.model_profile[key] = value
         if args.command == "models":
             models = list_models(endpoint=args.endpoint, api_key=args.api_key, timeout=args.timeout)
             print(json.dumps({"models": models}, ensure_ascii=False) if args.json else "\n".join(models) or "No models listed by server")
@@ -286,6 +357,26 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             return 0 if report["success"] else 1
         if args.command == "tasks":
             result = load_task(args.project, args.task_id) if args.task_id else list_tasks(args.project)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "diagnose":
+            from .diagnostics import diagnose_task
+            print(json.dumps(diagnose_task(args.project, args.task_id), ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "memory":
+            from .memory import ProjectMemory
+            from .task_store import import_checkpoints
+            memory = ProjectMemory(args.project)
+            imported = import_checkpoints(args.project, memory) if args.import_checkpoints else None
+            if args.events and not args.task_id:
+                raise ValueError("--events requires --task-id")
+            result = {"stats": memory.stats(), "context": memory.recall(args.query, task_id=args.task_id, max_chars=6000,
+                      field=args.field, event_seq=args.event_seq, archive=args.archive, offset=args.offset,
+                      before_seq=args.before_seq, kind=args.kind)}
+            if args.events:
+                result["events"] = memory.events(args.task_id, args.limit)
+            if imported is not None:
+                result["import"] = imported
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.command in {"ask", "resume", "chat"}:
@@ -306,7 +397,7 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                 print(json.dumps(report, ensure_ascii=False) if args.json else summarize(report))
                 return 1
             transport = transport_factory(project, timeout=args.timeout)
-            planner = OpenAICompatiblePlanner(endpoint=args.endpoint, model=args.model, api_key=args.api_key, timeout=args.llm_timeout, max_corrections=args.max_corrections)
+            planner = OpenAICompatiblePlanner(endpoint=args.endpoint, model=args.model, api_key=args.api_key, timeout=args.llm_timeout, max_corrections=args.max_corrections, profile=args.model_profile)
             verification = json.loads(Path(args.verify_json).read_text(encoding="utf-8-sig")) if args.verify_json else None
             agent = AgentRun(transport, planner) if args.single_pass else TaskAgent(transport, planner,
                     max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout, hooks=hooks, progress_callback=progress_callback)
@@ -331,12 +422,20 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                 result_callback(result)
             print(json.dumps(result, ensure_ascii=False, sort_keys=True) if args.json else _human_summary(result))
             return 0 if result.get("success") else 1
-        document = build_document(args)
         project = Path(args.project).expanduser()
         if project.suffix.lower() == ".uproject":
             project = project.parent
         transport = transport_factory(project, timeout=args.timeout)
-        result = transport.submit(document, timeout=args.timeout)
+        if args.command == 'delete-actor':
+            selector = {'actor_path': args.actor_path} if args.actor_path else {'actor_label': args.actor_label}
+            result = delete_actor(transport, selector, _confirm_actor_deletion)
+        else:
+            document = build_document(args)
+            if args.command == 'run-json':
+                from .action_contract import expand_document_recipes
+                if any(c.get('action') == 'level.delete_actor' for c in expand_document_recipes(document)[0]['commands']):
+                    raise ValueError('Use delete-actor for an explicit target confirmation')
+            result = transport.submit(document, timeout=args.timeout)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         print(_human_summary(result), file=sys.stderr)
         return 0 if result.get("success", False) else 1

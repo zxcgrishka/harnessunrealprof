@@ -183,7 +183,7 @@ class TaskAgentTests(unittest.TestCase):
     def test_real_provider_and_agent_loop_with_scripted_model_responses(self):
         def response(value):
             return {"choices": [{"message": {"content": json.dumps(value)}}]}
-        planner = OpenAICompatiblePlanner(model="test")
+        planner = OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="test")
         preparation = {"status": "ready", "goal": "create requested folder", "criteria": CRITERIA}
         with patch.object(planner, "_request", side_effect=[response(RESEARCH), response(preparation), response(CREATE), response(FINISH)]):
             result = TaskAgent(World(), planner).run("create folder /Game/Target")
@@ -209,13 +209,14 @@ class TaskAgentTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertTrue(result["result"]["commands"][0]["data"]["directory_exists"])
 
-    def test_unsupported_action_discovery_returns_explicit_status(self):
-        planner = OpenAICompatiblePlanner(model="test")
+    def test_empty_router_selection_does_not_claim_backend_is_unsupported(self):
+        planner = OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="test")
         context = {"phase": "action", "action_catalog": describe_contract(),
                    "criteria": [], "history": [], "steps_remaining": 3, "read_only": False}
-        with patch.object(planner, "_request", return_value={"choices": [{"message": {"content": '{"actions":[]}'}}]}):
-            result = planner.next_step("unsupported new geometry", context)
-        self.assertEqual(result["status"], "unsupported")
+        with patch.object(planner, '_select_actions', return_value=set()), patch.object(planner, '_request', return_value={'choices': [{'message': {'content': json.dumps(CREATE)}}]}) as request:
+            result = planner.next_step('create folder', context)
+        self.assertEqual(result['status'], 'act')
+        self.assertIn('content.create_folder', request.call_args.args[0]['messages'][1]['content'])
 
 
 if __name__ == "__main__":

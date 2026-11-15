@@ -120,18 +120,18 @@ class PlanningSafetyTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "invalid_reference")
 
     def test_planner_corrects_missing_arguments_with_previous_plan(self):
-        planner = OpenAICompatiblePlanner(model="test")
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model="test")
         valid = batch("blueprint.create", {"folder": "/Game/Blueprints", "name": "BP_Test", "parent_class": "/Script/Engine.Actor"})
         with patch.object(planner, "_request", side_effect=[response(batch("blueprint.create")), response(valid)]) as request:
             self.assertEqual(planner("create blueprint", {"capabilities": {"actions": ["blueprint.create"]}}), valid)
         messages = request.call_args_list[1].args[0]["messages"]
-        self.assertEqual(messages[-2]["role"], "assistant")
+        self.assertFalse(any(m["role"] == "assistant" for m in messages))
         self.assertIn("folder", messages[-1]["content"])
         supplied = json.loads(messages[1]["content"])["action_catalog"][0]
         self.assertIn("parent_class", supplied["arguments_schema"]["required"])
 
     def test_malformed_json_gets_bounded_corrections(self):
-        planner = OpenAICompatiblePlanner(model="test")
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model="test")
         malformed = {"choices": [{"message": {"content": "not json"}}]}
         with patch.object(planner, "_request", return_value=malformed) as request:
             with self.assertRaises(ProviderError):

@@ -20,7 +20,11 @@ def load_task(project, task_id):
     path = root / "Saved/HarnessTasks" / (task_id + ".json")
     if not path.resolve().is_relative_to(root):
         raise ValueError("Task checkpoint is outside the project")
-    state = json.loads(path.read_text(encoding="utf-8"))
+    if path.is_file():
+        state = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        from .memory import ProjectMemory
+        state = ProjectMemory(root).load_checkpoint(task_id)
     if not isinstance(state, dict) or state.get("schema_version") != 1:
         raise ValueError("Unsupported task checkpoint; older traces cannot be resumed")
     if not isinstance(state.get("project"), str) or not state["project"]:
@@ -91,7 +95,11 @@ def recover_task(project, state):
 def list_tasks(project):
     root = project_root(project)
     summaries = []
-    for path in sorted((root / "Saved/HarnessTasks").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    from .memory import ProjectMemory
+    paths = sorted((root / "Saved/HarnessTasks").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    known = {path.stem for path in paths}
+    paths.extend(root / "Saved/HarnessTasks" / (ident + ".json") for ident in ProjectMemory(root).task_ids() if ident not in known)
+    for path in paths:
         try:
             state = load_task(root, path.stem)
             summaries.append({"task_id": state["task_id"], "task": state["task"],
@@ -100,3 +108,18 @@ def list_tasks(project):
         except (OSError, ValueError, TypeError) as exc:
             summaries.append({"task_id": path.stem, "status": "unreadable", "error": str(exc)})
     return summaries
+
+
+def import_checkpoints(project, memory=None):
+    """Index valid legacy checkpoints without rewriting their JSON files."""
+    from .memory import ProjectMemory
+    memory = memory or ProjectMemory(project)
+    imported, errors = 0, []
+    for path in sorted((project_root(project) / "Saved/HarnessTasks").glob("*.json"), key=lambda p: p.stat().st_mtime):
+        try:
+            memory.save(load_task(project, path.stem))
+            imported += 1
+        except (ValueError, KeyError, TypeError) as exc:
+            errors.append({"task_id": path.stem, "error": str(exc)})
+    memory.finish_import()
+    return {"imported": imported, "errors": errors}

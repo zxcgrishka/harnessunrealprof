@@ -3,6 +3,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -10,8 +11,30 @@ from pathlib import Path
 from .providers import connection_settings, list_models
 from .health import inspect_project, summarize
 from .task_store import list_tasks
+from .project_setup import distribution_root, needs_native, ensure_native
+from .execution import commandlet_session
+from .model_profile import profile as validate_profile
+from .build_info import HOST_BUILD
 
 ROOT = Path(__file__).resolve().parents[1]
+_PKG_DIR = Path(__file__).resolve().parent
+_LAST_MTIME = max((p.stat().st_mtime for p in _PKG_DIR.glob("*.py")), default=0.0)
+
+
+def _reload_if_changed():
+    global _LAST_MTIME
+    current = max((p.stat().st_mtime for p in _PKG_DIR.glob("*.py")), default=0.0)
+    if current <= _LAST_MTIME:
+        return
+    import importlib
+    _LAST_MTIME = current
+    order = ("model_profile", "action_contract", "observability", "comparisons", "policy",
+             "fast_path", "scene_plan", "blueprint_plan", "control", "guidance", "protocol",
+             "recovery", "providers", "task_agent", "cli")
+    for name in order:
+        module = sys.modules.get("unreal_harness." + name)
+        if module is not None:
+            importlib.reload(module)
 
 
 def config_path():
@@ -31,14 +54,18 @@ def load_settings():
             raise ValueError("Неверный параметр настроек: " + key)
     if type(data.get("auto_editor", True)) is not bool:
         raise ValueError("auto_editor должен быть boolean")
-    return {key: data[key] for key in ("project", "endpoint", "model", "editor", "auto_editor") if key in data}
+    if 'model_profile' in data:
+        data['model_profile'] = validate_profile(data['model_profile'])
+    return {key: data[key] for key in ("project", "endpoint", "model", "editor", "auto_editor", "model_profile") if key in data}
 
 
 def save_settings(settings):
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    persisted = {key: settings[key] for key in ("project", "endpoint", "model", "editor", "auto_editor") if key in settings}
+    persisted = {key: settings[key] for key in ("project", "endpoint", "model", "editor", "auto_editor", "model_profile") if key in settings}
+    if 'model_profile' in persisted:
+        persisted['model_profile'] = validate_profile(persisted['model_profile'])
     temporary.write_text(json.dumps(dict(persisted, version=1), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temporary.replace(path)
 
@@ -115,6 +142,7 @@ def configure(settings):
     updated["auto_editor"] = prompt("Открывать Unreal автоматически? да/нет", "да" if updated.get("auto_editor", True) else "нет").lower() in {"да", "yes", "y", "д"}
     save_settings(updated)
     print("Настройки сохранены: " + str(config_path()))
+    print('Профиль модели: /profile; изменение: /profile ПАРАМЕТР JSON_ЗНАЧЕНИЕ')
     return updated
 
 
@@ -146,31 +174,69 @@ def open_editor(settings):
 
 
 def install_runtime(settings):
-    installer = ROOT / "scripts/install.py"
-    if not installer.is_file():
-        raise ValueError("Для установки runtime откройте Start.cmd из исходного проекта; wheel содержит только клиент.")
+    root = distribution_root()
+    installer = root / "scripts/install.py"
     project = project_file(settings["project"])
     if editor_running(project):
         raise ValueError("Перед установкой закройте Unreal, затем выполните /install.")
+    with commandlet_session(Path(project).parent):
+        _install_files(settings, project, installer, root)
+        ensure_native(settings, settings.get("editor") or default_editor(), config_path().parent / "cache/plugins")
+    print("Проект подготовлен: runtime, плагины и C++-модуль установлены.")
+
+
+def _install_files(settings, project, installer, root):
     if (Path(project).parent / "Content/Python/execute_actions.py").exists():
-        updated = subprocess.run([sys.executable, str(installer), "--project", project, "--runtime-only"], cwd=ROOT, timeout=120)
+        updated = subprocess.run([sys.executable, str(installer), "--project", project, "--runtime-only"], cwd=root, timeout=120)
         if updated.returncode:
             raise RuntimeError("Не удалось обновить runtime; детали выше.")
     arguments = [sys.executable, str(installer), "--project", project, "--enable-plugins"]
-    result = subprocess.run(arguments, cwd=ROOT, timeout=120)
+    result = subprocess.run(arguments, cwd=root, timeout=120)
     if result.returncode:
         raise RuntimeError("Установка не завершена. Исходные конфликты сохраняются; детали выше.")
-    print("Runtime установлен. При первом открытии Unreal может предложить собрать C++-плагин.")
+
+
+def prepare_project(settings, *, start_editor=False):
+    """Repair an incomplete installation before accepting a task for this project."""
+    root, checks = inspect_project(settings["project"])
+    failures = [check for check in checks if check["status"] == "fail"]
+    repairable = {"plugins", "action_contract.py", "execute_actions.py", "backend_registry.py", "init_unreal.py"}
+    if any(check["name"] not in repairable for check in failures):
+        print(summarize({"project": str(root), "checks": checks, "offline": True, "success": False}))
+        return False
+    missing_native = not failures and needs_native(settings, settings.get("editor") or default_editor())
+    if failures or missing_native:
+        while editor_running(settings["project"]):
+            print("Harness ещё не установлен или требует обновления в этом проекте.")
+            print("Сохраните изменения и закройте окно Unreal этого проекта. Установка продолжится здесь.")
+            if input("Enter после закрытия; /cancel — отменить: ").strip() == "/cancel":
+                return False
+        print("Подготавливаю проект: runtime, плагины и C++-модуль…", flush=True)
+        install_runtime(settings)
+        root, checks = inspect_project(settings["project"])
+        failures = [check for check in checks if check["status"] == "fail"]
+    if failures:
+        print(summarize({"project": str(root), "checks": checks, "offline": True, "success": False}))
+        return False
+    if start_editor:
+        open_editor(settings)
+    return True
 
 
 HELP = """Пишите задачу обычными словами и нажимайте Enter.
 /new        начать новую задачу без предыдущего контекста
 /tasks      список задач
+/memory     постоянная память; /memory запрос — поиск наблюдений
+/diagnose   отчёт о последней остановленной задаче; /diagnose ID — о конкретной
 /resume ID  продолжить остановленную задачу
 /setup      изменить проект, API, модель и запуск Unreal
+/profile    параметры модели; /profile ПАРАМЕТР JSON_ЗНАЧЕНИЕ — изменить
+/probe      проверить фактическое соблюдение JSON Schema сервером
+/model-info выделенный контекст, квантизация и возможности LM Studio (только GET)
 /key        ввести API-ключ скрыто, только для текущего сеанса
 /status     проверить файлы проекта и доступность API
 /editor     открыть Unreal (сервер модели запускается отдельно)
+/delete МЕТКА  удалить один актор с точной меткой после подтверждения
 /install    установить runtime в закрытый проект
 /help       эта справка
 /exit       выйти"""
@@ -180,15 +246,33 @@ def show_progress(event):
     kind = event.get("kind")
     if kind == "model_request":
         print("  Модель обдумывает следующий шаг…", flush=True)
+    elif kind == "context_compaction":
+        print("  Ответ не поместился в контекст модели. Сокращаю наблюдения и повторяю запрос…", flush=True)
+    elif kind == "tool_help":
+        print("  Справка harness: " + event["query"], flush=True)
+    elif kind == "recovery_started":
+        print("  Восстановление {}/3: {}".format(event["attempt"], event["failure"]["category"]), flush=True)
+    elif kind == "recovery_decision":
+        print("  Новый подход: " + event["decision"].get("reason", event["decision"].get("strategy", "")), flush=True)
+    elif kind == "probe_revision":
+        print("  Уточняю способ проверки: " + event["criterion_id"], flush=True)
+    elif kind == "model_validation_error":
+        detail = event.get("issues", [])
+        message = detail[0]["error"] if detail else event["error"]
+        print("  " + ("Исправляю ответ модели: " if event.get("will_retry") else "Модель не исправила ответ: ") + message[:240], flush=True)
     elif kind == "unreal_request":
         document = event["document"]
         print("  " + ("Проверка плана" if document.get("dry_run") else "Unreal") + ": " +
               ", ".join(command["action"] for command in document["commands"]), flush=True)
+    elif kind == "viewport_vlm_review":
+        review = event.get("review") or {}
+        print("  Визуальная проверка вьюпорта (VLM): " + review.get("verdict", "") + " — " + review.get("reason", ""), flush=True)
     elif kind == "agent_step" and event.get("step", {}).get("reason"):
         print("  " + event["step"]["reason"], flush=True)
 
 
 def launch(argv=None, *, cli_main=None):
+    custom_cli = cli_main is not None
     from .cli import main
     cli_main = cli_main or main
     parser = argparse.ArgumentParser(prog="unreal-harness start", description="Открыть интерактивный Harness")
@@ -199,6 +283,7 @@ def launch(argv=None, *, cli_main=None):
     parser.add_argument("--setup", action="store_true")
     args = parser.parse_args(argv)
     print("\nUnreal Harness — интерактивный CLI\n")
+    print('Harness: ' + HOST_BUILD['package_path'] + ' (build ' + HOST_BUILD['build'] + ')')
     try:
         try:
             settings = load_settings()
@@ -222,15 +307,8 @@ def launch(argv=None, *, cli_main=None):
     print("Модель: " + (settings.get("model") or "не выбрана — /setup"))
     print("API: " + (settings.get("endpoint") or connection_settings()[0]))
     try:
-        if not (Path(settings["project"]).parent / "Content/Python/execute_actions.py").is_file():
-            install_runtime(settings)
-        _, checks = inspect_project(settings["project"])
-        failures = [check for check in checks if check["status"] == "fail"]
-        if failures:
-            print("Проект требует настройки: /status покажет детали, /install установит harness.")
-        elif settings.get("auto_editor", True) and not args.no_editor:
-            open_editor(settings)
-    except (ValueError, OSError, RuntimeError) as exc:
+        prepare_project(settings, start_editor=settings.get("auto_editor", True) and not args.no_editor)
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print("Подготовка: " + str(exc))
     print("\n" + HELP)
     session = None
@@ -251,9 +329,10 @@ def launch(argv=None, *, cli_main=None):
             if task == "/setup":
                 settings = configure(settings)
                 session = None
+                prepare_project(settings, start_editor=settings.get("auto_editor", True) and not args.no_editor)
                 continue
             if task == "/editor":
-                open_editor(settings)
+                prepare_project(settings, start_editor=True)
                 continue
             if task == "/key":
                 settings["api_key"] = getpass.getpass("API-ключ (пусто — очистить): ")
@@ -265,11 +344,56 @@ def launch(argv=None, *, cli_main=None):
             if task == "/tasks":
                 print(json.dumps(list_tasks(settings["project"]), ensure_ascii=False, indent=2))
                 continue
+            if task == "/diagnose" or task.startswith("/diagnose "):
+                from .diagnostics import diagnose_task
+                print(json.dumps(diagnose_task(settings["project"], task[len("/diagnose"):].strip() or None), ensure_ascii=False, indent=2))
+                continue
+            if task == "/memory" or task.startswith("/memory "):
+                from .memory import ProjectMemory
+                from .task_store import import_checkpoints
+                memory = ProjectMemory(settings["project"])
+                if memory.needs_import():
+                    import_checkpoints(settings["project"], memory)
+                print(json.dumps({"stats": memory.stats(), "context": memory.recall(task[len("/memory"):].strip())}, ensure_ascii=False, indent=2))
+                continue
             if task == "/status":
                 root, checks = inspect_project(settings["project"])
                 print(summarize({"project": str(root), "checks": checks, "offline": True,
                                  "success": not any(c["status"] == "fail" for c in checks)}))
                 print("Модели API: " + ", ".join(list_models(endpoint=settings.get("endpoint"), api_key=settings.get("api_key"), timeout=3)))
+                continue
+            if task == '/model-info':
+                from .providers import model_info
+                print(json.dumps(model_info(endpoint=settings.get('endpoint'), model=settings.get('model'), api_key=settings.get('api_key')), ensure_ascii=False, indent=2))
+                continue
+            if task == '/probe':
+                from .providers import OpenAICompatiblePlanner
+                planner = OpenAICompatiblePlanner(endpoint=settings.get('endpoint'), model=settings.get('model'),
+                                                  api_key=settings.get('api_key'), profile=settings.get('model_profile'))
+                print(json.dumps(planner.probe_capabilities(refresh=True), ensure_ascii=False, indent=2))
+                continue
+            if task == '/profile' or task.startswith('/profile '):
+                current = validate_profile(settings.get('model_profile'))
+                parts = task.split(maxsplit=2)
+                if len(parts) == 3:
+                    value = json.loads(parts[2])
+                    current = validate_profile(dict(current, **{parts[1]: value}))
+                    settings['model_profile'] = current
+                    save_settings(settings)
+                    print('Профиль сохранён.')
+                elif len(parts) != 1:
+                    raise ValueError('Использование: /profile ПАРАМЕТР JSON_ЗНАЧЕНИЕ')
+                print(json.dumps(current, ensure_ascii=False, indent=2))
+                continue
+            delete_request = re.fullmatch(r'(?:удали\s+(?:актор|объект)|delete\s+(?:actor|object))\s+(.+)', task, re.I)
+            if task == '/delete' or task.startswith('/delete ') or delete_request:
+                label = (delete_request.group(1) if delete_request else task[len('/delete'):]).strip().strip('"«»')
+                if not label:
+                    print('Использование: /delete <точная метка актора>')
+                    continue
+                if prepare_project(settings, start_editor=settings.get("auto_editor", True) and not args.no_editor):
+                    cli_main(["delete-actor", "--project", settings["project"], "--actor-label", label,
+                              "--timeout", str(settings.get('model_profile', {}).get('unreal_timeout', 120))])
                 continue
             if task.startswith("/") and not task.startswith("/resume "):
                 print("Неизвестная команда. /help — справка.")
@@ -277,21 +401,33 @@ def launch(argv=None, *, cli_main=None):
             if not settings.get("model"):
                 print("Сначала выберите модель через /setup.")
                 continue
+            if not prepare_project(settings, start_editor=settings.get("auto_editor", True) and not args.no_editor):
+                continue
             models = list_models(endpoint=settings.get("endpoint"), api_key=settings.get("api_key"), timeout=3)
             if settings["model"] not in models:
                 print("Выбранная модель отсутствует в API. Выполните /setup.")
                 continue
-            options = ["--project", settings["project"], "--model", settings["model"], "--timeout", "120", "--task-timeout", "600"]
+            budgets = settings.get('model_profile', {})
+            options = ["--project", settings["project"], "--model", settings["model"],
+                       "--timeout", str(budgets.get('unreal_timeout', 120)),
+                       "--llm-timeout", str(budgets.get('timeout', 300)),
+                       "--task-timeout", str(budgets.get('task_timeout', 900)),
+                       '--max-steps', str(budgets.get('max_steps', 8)), '--max-commands', str(budgets.get('max_commands', 80))]
+            if settings.get('model_profile'):
+                options += ['--model-profile', json.dumps(settings['model_profile'])]
             if settings.get("endpoint"):
                 options += ["--endpoint", settings["endpoint"]]
             if "api_key" in settings:
                 options += ["--api-key", settings["api_key"]]
             captured = []
             def remember(result):
-                if result.get("audit_path") and result.get("task_id"):
+                if result.get("audit_path") and result.get("task_id") and (result.get("success") or result.get("changed_objects")):
                     captured.append(result["task_id"])
+            if not custom_cli:
+                _reload_if_changed()
+                from .cli import main as cli_main
             if task.startswith("/resume "):
-                    cli_main(["resume", task[len("/resume "):].strip(), *options], result_callback=remember, progress_callback=show_progress)
+                cli_main(["resume", task[len("/resume "):].strip(), *options], result_callback=remember, progress_callback=show_progress)
             else:
                 cli_main(["ask", task, *options, *(["--session", session] if session else [])], result_callback=remember, progress_callback=show_progress)
             if captured:

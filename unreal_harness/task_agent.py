@@ -1,6 +1,5 @@
 """Bounded observe/act/check loop with immutable task acceptance criteria."""
 import copy
-import hashlib
 import json
 import math
 import time
@@ -13,19 +12,20 @@ from .action_contract import check, validate_document, describe_contract, is_mut
 from .execution import UnrealExecutionError, validate_response
 from .hooks import Hooks, HookError
 from .compatibility import validate_runtime
-from .task_store import load_task, recover_task, project_root
+from .task_store import load_task, recover_task, project_root, import_checkpoints
+from .memory import ProjectMemory, now
+from .guidance import enrich_catalog, tool_help, execution_feedback, resolve_known_help
+from .providers import PlanningFailure
+from .protocol import observed_actor_classes
+from .recovery import RecoveryStopped, failure, revise_probe, effective_criteria, restore_probes, TERMINAL_FAILURES
+from .policy import authorize, read_catalog, infer_read_only, missing_explicit_capability
+from .observability import project_observation, redact, summarize_previous_task
+from .control import derive_state, command_key, signature, semantic_result, strategy_key
+from .build_info import HOST_BUILD
 
 
-def compact(value, depth=0):
-    if depth > 10:
-        return "[depth truncated]"
-    if isinstance(value, dict):
-        return {key: compact(item, depth + 1) for key, item in value.items()}
-    if isinstance(value, list):
-        return [compact(item, depth + 1) for item in value[:60]] + ([{"truncated_items": len(value) - 60}] if len(value) > 60 else [])
-    if isinstance(value, str) and len(value) > 4000:
-        return value[:4000] + " [text truncated]"
-    return value
+def compact(value, depth=0, targets=()):
+    return project_observation(value, limit=60, targets=targets)
 
 
 class TaskAgent:
@@ -52,14 +52,17 @@ class TaskAgent:
         return self.run(state["task"], read_only=state["read_only"], verify=state.get("verify"), _resume=state)
 
     def run(self, task, *, read_only=False, verify=None, session=None, _resume=None):
+        read_only = read_only or infer_read_only(task)
         self.hooks = self.configured_hooks if self.configured_hooks is not None else Hooks()
         self.started = time.monotonic()
         self.deadline = self.started + self.task_timeout
         self.command_count = 0
+        self.available_actions = None
         self.step_count = 0
         self.changed = set()
         self.history, self.events = [], []
         self.criteria = []
+        self.criteria_source = (_resume or {}).get('criteria_source', (_resume or {}).get('report', {}).get('criteria_source', 'model'))
         self.last_execution = None
         self.run_id = uuid.uuid4().hex
         root = getattr(self.transport, "project_root", None)
@@ -75,6 +78,14 @@ class TaskAgent:
         self.status = "running"
         self.persistence_ready = False
         self.report = {"success": False, "phase": "starting"}
+        self.metrics_before = copy.deepcopy(getattr(self.planner, 'metrics', {}))
+        self.memory = None
+        self.recovery_count = 0
+        self.max_recoveries = getattr(self.planner, 'profile', {}).get('max_recoveries', 3)
+        self.probe_overrides = {}
+        self.last_observation_digest = None
+        self.repeated_observations = 0
+        self.observation_visits = {}
         try:
             with getattr(self.transport, "session", nullcontext)():
                 if _resume is not None or session is not None:
@@ -90,19 +101,32 @@ class TaskAgent:
                         self.history = copy.deepcopy(saved["history"])
                         self.events = copy.deepcopy(saved["events"])
                         self.criteria = copy.deepcopy(saved["criteria"])
-                        self.previous_task = copy.deepcopy(saved.get("previous_task"))
+                        self._restore_probe_overrides(saved)
+                        self.previous_task = summarize_previous_task(saved.get("previous_task"))
                         for event in self.events:
                             if event.get("kind") == "unreal_response":
                                 self.changed.update(event["result"].get("changed_objects", []))
                     else:
-                        self.previous_task = {"task_id": saved["task_id"], "task": saved["task"],
-                                              "criteria": saved["criteria"], "history": compact(saved["history"])}
+                        self.previous_task = summarize_previous_task({
+                            "task_id": saved["task_id"], "task": saved["task"],
+                            "changed_objects": saved.get("report", {}).get("changed_objects", []),
+                            "history": saved["history"],
+                        })
+                if root is not None:
+                    self.memory = ProjectMemory(root)
+                    if self.memory.needs_import():
+                        imported = import_checkpoints(root, self.memory)
+                        if imported["errors"]:
+                            self.events.append({"kind": "memory_import_errors", "errors": imported["errors"]})
                 self.persistence_ready = True
                 self.planner.task_deadline, self.planner.trace_callback = self.deadline, self._event
                 attached = True
+                self._event({'kind': 'host_build', **HOST_BUILD})
                 self.report = self._run(task, read_only=read_only, verify=verify)
+        except KeyboardInterrupt:
+            self.report = {'success': False, 'phase': 'cancelled', 'error': 'Task cancelled; completed operations and pending execution evidence retained', 'error_category': 'cancelled'}
         except Exception as exc:
-            self.report = {"success": False, "phase": "hooks" if isinstance(exc, HookError) else "agent", "error": str(exc), "exception_type": type(exc).__name__}
+            self.report = {"success": False, "phase": "hooks" if isinstance(exc, HookError) else "recovery" if isinstance(exc, RecoveryStopped) else "agent", "error": str(exc), "exception_type": type(exc).__name__, 'error_category': getattr(exc, 'category', getattr(exc, 'stage', 'business_invariant'))}
             if not self.persistence_ready:
                 self.audit_path = None
         finally:
@@ -113,7 +137,13 @@ class TaskAgent:
             self.report["parent_task_id"] = self.parent_task_id
         self.report.update(task_id=self.run_id, steps=self.step_count, commands_submitted=self.command_count,
                            elapsed_seconds=round(time.monotonic() - self.started, 3), criteria=self.criteria,
-                           history=self.history, changed_objects=sorted(self.changed), criteria_source="model")
+                           history=self.history, changed_objects=sorted(self.changed), criteria_source=self.criteria_source)
+        self.report.update(recovery_attempts=self.recovery_count, probe_overrides=copy.deepcopy(self.probe_overrides))
+        self.report['control'] = derive_state(task, self.events, self.criteria, self.report.get('phase'))
+        metrics = getattr(self.planner, 'metrics', {})
+        self.report['model_metrics'] = {key: value - self.metrics_before.get(key, 0) for key, value in metrics.items() if type(value) is int}
+        self.report['model_metrics']['token_count_method'] = 'UTF-8 bytes / 2 estimate; usage entries are server-reported'
+        self.report['model_metrics']['usage'] = metrics.get('usage', [])[len(self.metrics_before.get('usage', [])):]
         if self.changed:
             self.report["partial_changes"] = not self.report["success"]
         if self.last_execution:
@@ -133,15 +163,38 @@ class TaskAgent:
             except (OSError, RuntimeError, ValueError) as exc:
                 self.report.update(success=False, phase="hooks", error=str(exc))
         self.status = "completed" if self.report.get("success") else "stopped"
+        last_check_index = next((i for i in range(len(self.history) - 1, -1, -1) if self.history[i].get('phase') == 'acceptance'), None)
+        latest_checks = self.history[last_check_index].get('checks', []) if last_check_index is not None else []
+        self.report['latest_acceptance'] = latest_checks
+        stale = last_check_index is not None and any(any(is_mutating(c) for c in h.get('document', {}).get('commands', [])) for h in self.history[last_check_index + 1:])
+        known_checks = [] if stale or 'unknown' in str(self.report.get('error', '')).lower() else latest_checks
+        self.report['outcome'] = ('confirmed_success' if self.report.get('success') else 'refused' if self.report.get('error_category') == 'refusal'
+                                  else 'unconfirmed' if self.report.get('phase') == 'unsupported' and not self.report.get('unsupported_verified')
+                                  else 'unsupported' if self.report.get('phase') == 'unsupported'
+                                  else 'partial_success' if any(c.get('success') for c in known_checks)
+                                  else 'unconfirmed' if self.changed or self.report.get('phase') in {'budget', 'verify'} else 'error')
+        self.report['remaining_checks'] = [c['id'] for c in self.criteria if not any(a.get('id') == c['id'] and a.get('success') for a in known_checks)]
+        self.report['continuation'] = ('not_required' if self.report.get('success') else 'requires_execution_reconciliation' if 'Execution status is unknown' in str(self.report.get('error', '')) else 'resume_with_inspection' if self.criteria else 'new_plan_required')
         self.report["elapsed_seconds"] = round(time.monotonic() - self.started, 3)
         if self.changed:
             self.report["partial_changes"] = not self.report["success"]
         try:
             self._persist()
         except OSError as exc:
-            self.report.update(success=False, phase="audit", error="Cannot persist task trace: " + str(exc))
+            self.report.update(success=False, phase="audit", error="Cannot persist task trace: " + str(exc),
+                               outcome='unconfirmed' if self.changed else 'error', continuation='new_plan_required')
             if self.changed:
                 self.report["partial_changes"] = True
+        if self.audit_path and self.audit_path.is_file() and (not self.report.get("success") or self.recovery_count or any(e.get("kind") == "model_validation_error" for e in self.events)):
+            try:
+                from .diagnostics import write_diagnostic
+                state = json.loads(self.audit_path.read_text(encoding="utf-8"))
+                state["report"] = self.report
+                diagnostic = write_diagnostic(self.transport.project_root, state)
+                self.report["diagnostics_path"] = diagnostic["path"]
+                self._persist()
+            except (OSError, ValueError) as exc:
+                self.report["diagnostics_error"] = str(exc)
         return self.report
 
     def _remaining(self):
@@ -151,7 +204,8 @@ class TaskAgent:
         return remaining
 
     def _event(self, event):
-        self.events.append({"elapsed_seconds": round(time.monotonic() - self.started, 3), **copy.deepcopy(event)})
+        event = redact(event, (getattr(self.planner, 'api_key', None),))
+        self.events.append({"elapsed_seconds": round(time.monotonic() - self.started, 3), "recorded_at": now(), **copy.deepcopy(event)})
         self._persist()
         if self.progress_callback:
             self.progress_callback(copy.deepcopy(event))
@@ -160,15 +214,21 @@ class TaskAgent:
         if self.audit_path and self.persistence_ready:
             self.audit_path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.audit_path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"schema_version": 1, "project": str(project_root(self.transport.project_root)),
+            state = {"schema_version": 1, "project": str(project_root(self.transport.project_root)),
                                             "status": self.status, "parent_task_id": self.parent_task_id,
                                             "read_only": self.read_only, "verify": self.verify,
                                             "hooks": {"entries": self.hooks.entries, "cwd": str(self.hooks.cwd) if self.hooks.cwd else None},
                                             "previous_task": self.previous_task,
                                             "task_id": self.run_id, "task": self.task, "criteria": self.criteria,
-                                            "history": self.history, "events": self.events, "report": self.report},
-                                           ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                                            'criteria_source': self.criteria_source,
+                                            "probe_overrides": self.probe_overrides,
+                                            "history": self.history, "events": self.events, "report": self.report,
+                                            "control": derive_state(self.task, self.events, self.criteria)}
+            state = redact(state, (getattr(self.planner, 'api_key', None),))
+            temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             temporary.replace(self.audit_path)
+            if self.memory:
+                self.memory.save(state)
 
     def _hooks(self, event, *, best_effort=False, **payload):
         return self.hooks.emit(event, {"task_id": self.run_id, "task": self.task,
@@ -180,22 +240,31 @@ class TaskAgent:
     def _submit(self, document, phase):
         document = copy.deepcopy(document)
         document["run_id"] = uuid.uuid4().hex
-        validate_document(document)
+        try:
+            settings = getattr(self.planner, 'profile', {})
+            document = authorize(document, self.available_actions,
+                                 read_only=self.read_only or phase in {'research', 'research_preflight', 'reconcile', 'reconcile_preflight', 'acceptance', 'explicit_verification', 'recovery_inspect'},
+                                 max_mutations=settings.get('max_mutations'), max_reads=settings.get('max_reads'))
+        except ValueError as exc:
+            self._event({'kind': 'policy_rejected', 'phase': phase, 'category': 'permissions', 'error': str(exc)})
+            raise
         count = len(expand_document_recipes(document)[0]["commands"])
         if self.command_count + count > self.max_commands:
             raise RuntimeError("Task command budget exhausted")
         self._hooks("before_action", document=document, phase=phase)
         remaining = self._remaining()
         self.command_count += count
-        self._event({"kind": "unreal_request", "phase": phase, "document": document})
+        self._event({"kind": "unreal_request", "phase": phase, "document": document,
+                     'policy': {'allowed': True, 'read_only': self.read_only, 'mutations': sum(is_mutating(c) for c in document['commands'])}})
         try:
             result = self.transport.submit(document, timeout=min(getattr(self.transport, "timeout", remaining), remaining))
         except (UnrealExecutionError, OSError) as exc:
             raise RuntimeError("Execution status is unknown; task stopped without retry: " + str(exc)) from exc
         validate_response(result, document, correlation=False)
         self.changed.update(result.get("changed_objects", []))
-        self._event({"kind": "unreal_response", "phase": phase, "request_id": document["run_id"], "result": result})
-        if not document.get("dry_run") and (phase in {"research", "reconcile", "action"} or any(is_mutating(c) for c in document["commands"])):
+        self._event({"kind": "unreal_response", "phase": phase, "request_id": document["run_id"], "result": result,
+                     'category': None if result['success'] else 'unreal_execution'})
+        if not document.get("dry_run") and (phase in {"research", "reconcile", "action", "recovery_inspect"} or any(is_mutating(c) for c in document["commands"])):
             self.last_execution = copy.deepcopy(result)
         if not result["success"]:
             errors = self._hooks("on_error", scope="batch", document=document, phase=phase, result=result, best_effort=True)
@@ -211,14 +280,11 @@ class TaskAgent:
 
     @staticmethod
     def _signatures(commands):
-        return [hashlib.sha256(json.dumps({"action": c["action"], "arguments": c.get("arguments", {})}, sort_keys=True).encode()).hexdigest()
-                for c in commands if is_mutating(c)]
+        return [command_key(c) for c in commands if is_mutating(c)]
 
     @staticmethod
     def _normalize(document, available, read_only=False):
-        validate_document(document)
-        document = expand_document_recipes(document)[0]
-        document.pop("recipes", None)
+        document = authorize(document, available, read_only=read_only)
         if not document["commands"]:
             raise ValueError("Action step must contain commands")
         if len(document["commands"]) > 20:
@@ -239,24 +305,52 @@ class TaskAgent:
         actions = data.get("actions")
         if not isinstance(actions, list) or not actions or any(not isinstance(name, str) for name in actions):
             raise ValueError("Capabilities must advertise a non-empty action list")
-        catalog = describe_contract(actions)
+        catalog = enrich_catalog(describe_contract(actions), task)
+        catalog = [meta for meta in catalog if meta['name'] != 'level.delete_actor']
         if data.get("graph_bridge_available") is False:
             catalog = [meta for meta in catalog if not meta["name"].startswith(("graph.", "blueprint.graph."))]
         if read_only:
-            catalog = [meta for meta in catalog if not meta["mutates"]]
+            catalog = read_catalog(catalog)
         available = {meta["name"] for meta in catalog}
+        self.available_actions = available
+        missing = missing_explicit_capability(task, available)
+        if missing:
+            self._event({'kind': 'missing_capability', 'action': 'level.delete_all_actors', 'error': missing})
+            return {'success': False, 'phase': 'unsupported', 'error': missing}
         if verify is not None:
             verify = self._normalize(verify, available, True)
         if self.criteria:
             validate_criteria(self.criteria, available)
+        restored_help = derive_state(task, self.events, self.criteria)['help_cache']
+        # Revalidate cached contracts against the current runtime and policy.
+        restored_help = {query: tool_help(catalog, query, 'reconcile' if self.resuming else 'research')
+                         for query, value in restored_help.items() if not value.get('name') or value.get('name') in available}
         context = {"capabilities": data, "action_catalog": catalog, "read_only": read_only,
+                   "known_help": restored_help,
                    "previous_task": self.previous_task}
+        if hasattr(self.planner, 'prepare_fast_path'):
+            self.planner._fast_recipe = None
+            if not self.resuming and not self.previous_task:
+                self.planner.prepare_fast_path(task, context)
+        if self.memory:
+            self.memory_query = task
+            self.memory_lookup = {}
+            context["memory"] = self.memory.recall(task, task_id=self.parent_task_id, max_chars=1400, exclude_task_id=self.run_id)
         research_phase = "reconcile" if self.resuming else "research"
         self._remaining()
         self.step_count = 1
-        research = self.planner.next_step(task, {**copy.deepcopy(context), "phase": research_phase, "criteria": copy.deepcopy(self.criteria),
-                                               "history": compact(self.history), "steps_remaining": self.max_steps})
-        self._event({"kind": "agent_step", "index": 0, "step": research})
+        while True:
+            research = self._next_step(task, {**copy.deepcopy(context), "phase": research_phase, "criteria": copy.deepcopy(self.criteria),
+                                                   'host_discovery': self.resuming or not any(isinstance(h.get('result'), dict) and h.get('phase') not in {'tool_help', 'memory', 'recovery'} for h in self.history),
+                                                   "history": copy.deepcopy(self.history), "steps_remaining": self.max_steps - self.step_count + 1})
+            self._event({"kind": "agent_step", "index": self.step_count - 1, "step": research})
+            if not isinstance(research, dict) or research.get("status") != "help":
+                break
+            self._provide_help(research, context, catalog, research_phase)
+            if self.step_count >= self.max_steps:
+                return {"success": False, "phase": "budget", "error": "Step budget exhausted during tool discovery"}
+            self.step_count += 1
+            self._remaining()
         if not isinstance(research, dict):
             raise ValueError("Invalid research response")
         if research.get("status") == "unsupported" and not research.get("commands"):
@@ -268,19 +362,84 @@ class TaskAgent:
             raise ValueError("Research must inspect project state")
         preflight = self._submit(dict(document, dry_run=True), research_phase + "_preflight")
         if not preflight.get("success"):
-            return {"success": False, "phase": "research", "result": preflight}
-        observed = self._submit(dict(document, dry_run=False), research_phase)
+            self.history.append({'phase': research_phase + '_preflight', 'document': document, 'result': preflight})
+            if not hasattr(self.planner, 'recover_step'):
+                return {"success": False, "phase": "research", "result": preflight}
+            observed = self._recover_initial_read(context, available, research_phase, preflight)
+        else:
+            observed = self._submit(dict(document, dry_run=False), research_phase)
+            self.history.append({"phase": research_phase, "document": document, "result": observed})
         self.last_execution = observed
-        self.history.append({"phase": research_phase, "document": document, "result": observed})
         if not observed.get("success"):
-            return {"success": False, "phase": "research", "result": observed}
+            if not hasattr(self.planner, 'recover_step'):
+                return {"success": False, "phase": "research", "result": observed}
+            observed = self._recover_initial_read(context, available, research_phase, observed)
+        bounded_plan = None
+        bounded_executed = False
+        if (not self.criteria and not self.resuming and not read_only
+                and self.step_count + 2 <= self.max_steps and hasattr(self.planner, 'prepare_bounded_plan')):
+            review_context = {**context, 'history': copy.deepcopy(self.history)}
+            bounded_plan = self.planner.prepare_bounded_plan(task, review_context)
+            if bounded_plan:
+                for attempt in range(2):
+                    self._remaining()
+                    review = self.planner.review_bounded_plan(task, copy.deepcopy(bounded_plan), review_context)
+                    approved = review['verdict'] == 'matches' and not review.get('inspection')
+                    self._event({'kind': 'plan_review', 'review': review, 'approved': approved,
+                                 'commands': bounded_plan, 'attempt': attempt + 1})
+                    if approved:
+                        break
+                    reason = 'Plan does not establish the requested outcome: ' + review['reason']
+                    if attempt:
+                        return {'success': False, 'phase': 'plan_review', 'error': reason}
+                    probe = review.get('inspection')
+                    if probe:
+                        probe_document = self._normalize({'commands': [probe]}, available, True)
+                        seen_reads = {command_key(c) for entry in self.history
+                                      if 'preflight' not in entry.get('phase', '') and entry.get('result', {}).get('success')
+                                      for c in entry.get('document', {}).get('commands', [])}
+                        if command_key(probe_document['commands'][0]) not in seen_reads:
+                            preflight = self._submit(dict(probe_document, dry_run=True), 'recovery_inspect')
+                            if preflight.get('success'):
+                                inspected = self._submit(probe_document, 'recovery_inspect')
+                                self.history.append({'phase': 'recovery_inspect', 'document': probe_document, 'result': inspected})
+                    review_context = {**context, 'history': copy.deepcopy(self.history),
+                                      'plan_revision': {'reason': review['reason'], 'rejected_commands': bounded_plan}}
+                    revised = self.planner.prepare_bounded_plan(task, review_context)
+                    if not revised or [command_key(c) for c in revised] == [command_key(c) for c in bounded_plan]:
+                        return {'success': False, 'phase': 'plan_review', 'error': reason}
+                    bounded_plan = revised
+                if bounded_plan[0]['action'] == 'blueprint.create':
+                    from .blueprint_plan import blueprint_criteria as compile_criteria
+                    self.criteria_source = 'host_blueprint_plan'
+                else:
+                    from .scene_plan import scene_criteria
+                    def compile_criteria(goal, commands):
+                        return scene_criteria(goal, commands, history=self.history, scene_kind=getattr(self.planner, '_last_scene_kind', None))
+                    self.criteria_source = 'host_scene_plan'
+                self.criteria = validate_criteria(compile_criteria(task, bounded_plan), available)
+                self._event({'kind': 'task_preparation', 'preparation': {'status': 'ready', 'goal': task, 'criteria': self.criteria}})
+                self._persist()
         if not self.criteria:
-            preparation = self.planner.prepare_task(task, {**copy.deepcopy(context), "history": compact(self.history)})
+            preparation_context = {**copy.deepcopy(context), "phase": research_phase, "criteria": [], "history": copy.deepcopy(self.history)}
+            preparation_context['observed_actor_classes'] = sorted(observed_actor_classes(
+                [event['result'] for event in self.events if event.get('kind') == 'unreal_response']))
+            while True:
+                try:
+                    preparation = self.planner.prepare_task(task, preparation_context)
+                    break
+                except PlanningFailure as exc:
+                    self._recover(preparation_context, failure(getattr(exc, 'category', 'criteria_protocol'), exc))
             check(preparation, PREPARATION_SCHEMA, "preparation", allow_refs=False)
             self._event({"kind": "task_preparation", "preparation": preparation})
             if preparation["status"] == "unsupported":
                 return {"success": False, "phase": "unsupported", "error": preparation.get("reason") or "Task cannot be fulfilled and checked with available tools"}
             self.criteria = copy.deepcopy(validate_criteria(preparation["criteria"], available))
+            self.criteria_source = 'host_recipe' if getattr(self.planner, '_fast_recipe', None) is not None else 'model'
+            from .fast_path import coverage_errors
+            missing = coverage_errors(task, self.criteria)
+            if missing:
+                raise ValueError('; '.join(missing))
             self._persist()
         phase = "action"
         mutations = set()
@@ -288,27 +447,73 @@ class TaskAgent:
             document = event.get("document", {})
             if event.get("kind") == "unreal_request" and not document.get("dry_run"):
                 mutations.update(self._signatures(document.get("commands", [])))
-        for index in range(1, self.max_steps):
+        for index in range(self.step_count, self.max_steps):
             self.step_count = index + 1
             self._remaining()
+            context["phase"] = phase
+            if self.memory:
+                context["working_summary"] = self.memory.handoff(self.run_id)
+                context["memory"] = self.memory.recall(self.memory_query, task_id=self.parent_task_id,
+                                                       max_chars=1400 if self.memory_query == task else 2200, exclude_task_id=self.run_id, **self.memory_lookup)
             step_context = {**context, "phase": phase, "criteria": copy.deepcopy(self.criteria),
-                            "history": compact(self.history), "steps_remaining": self.max_steps - index,
+                            'confirmed_changes': sorted(self.changed),
+                            'archive_references': [{'task_id': self.run_id, 'memory_event_seq': seq, 'phase': e.get('phase'),
+                                                    'memory_field': 'result', 'memory_archive': True}
+                                                   for seq, e in list(enumerate(self.events))[-30:] if e.get('kind') == 'unreal_response'][-4:],
+                            "probe_overrides": copy.deepcopy(self.probe_overrides),
+                            "execution_feedback": execution_feedback(self.history, self.last_execution),
+                            "history": copy.deepcopy(self.history), "steps_remaining": self.max_steps - index,
                             "commands_remaining": self.max_commands - self.command_count, "seconds_remaining": round(self._remaining(), 2)}
-            step = self.planner.next_step(task, step_context)
-            if not isinstance(step, dict) or step.get("status") not in {"act", "finish", "unsupported"} or not isinstance(step.get("commands"), list):
+            if bounded_plan:
+                step = ({'status': 'finish', 'commands': [], 'reason': 'Verify bounded plan'}
+                        if bounded_executed else {'status': 'act', 'commands': bounded_plan, 'reason': 'Execute bounded plan'})
+            else:
+                step = self._next_step(task, step_context)
+            context.update({key: step_context[key] for key in ("recovery", "tool_help") if key in step_context})
+            if not isinstance(step, dict) or step.get("status") not in {"act", "finish", "unsupported", "recall", "help"} or not isinstance(step.get("commands"), list):
                 raise ValueError("Invalid next-step response")
             self._event({"kind": "agent_step", "index": index, "step": step})
             if step["status"] != "act" and step["commands"]:
                 raise ValueError("Only act steps may contain commands")
             if step["status"] == "unsupported":
                 return {"success": False, "phase": "unsupported", "error": step.get("reason", "Task is unsupported")}
+            if step["status"] == "help":
+                self._provide_help(step, context, catalog, phase)
+                continue
+            if step["status"] == "recall":
+                query = step.get("memory_query")
+                if self.memory is None or not isinstance(query, str) or not query.strip() or len(query) > 500:
+                    raise ValueError("Memory recall requires a project and a query of 1-500 characters")
+                lookup = {key: step[source] for source, key in (("memory_field", "field"), ("memory_event_seq", "event_seq"),
+                          ("memory_archive", "archive"), ("memory_offset", "offset"),
+                          ("memory_before_seq", "before_seq"), ("memory_kind", "kind")) if source in step}
+                recalled = self.memory.recall(query, task_id=self.parent_task_id, max_chars=2200, exclude_task_id=self.run_id, **lookup)
+                self.memory_query = query
+                self.memory_lookup = lookup
+                context["memory"] = recalled
+                self.history.append({"phase": "memory", "query": query, "result": recalled})
+                self._event({"kind": "memory_recall", "query": query, "result": recalled})
+                continue
             if step["status"] == "finish":
                 if phase in {"research", "reconcile"}:
                     raise ValueError("Research/reconciliation must execute reads before finish")
-                responses = [self._submit({"commands": [criterion["command"]]}, "acceptance") for criterion in self.criteria]
-                checks = evaluate_criteria(self.criteria, responses)
-                entry = {"phase": "acceptance", "checks": checks, "results": responses}
+                probes = effective_criteria(self.criteria, self.probe_overrides)
+                cached_probes = {}
+                responses = []
+                for criterion in probes:
+                    cmd = criterion["command"]
+                    key = (cmd["action"], signature(cmd.get("arguments", {})))
+                    if key not in cached_probes:
+                        cached_probes[key] = self._submit({"commands": [cmd]}, "acceptance")
+                    reply = copy.deepcopy(cached_probes[key])
+                    if reply.get("commands"):
+                        reply["commands"][0]["id"] = cmd["id"]
+                    responses.append(reply)
+                checks = evaluate_criteria(probes, responses)
+                entry = {"phase": "acceptance", "checks": checks, "results": responses,
+                         'probes': [copy.deepcopy(c['command']) for c in probes]}
                 self.history.append(entry)
+                self._event({'kind': 'verification', 'checks': checks})
                 self._persist()
                 if all(item["success"] for item in checks):
                     if verify is not None:
@@ -321,26 +526,216 @@ class TaskAgent:
                     if read_only:
                         result["result"] = {"success": True, "commands": [c for response in responses for c in response.get("commands", [])]}
                     return result
+                if bounded_plan:
+                    return {'success': False, 'phase': 'verify', 'error': 'Plan read-back did not match', 'acceptance': checks}
                 phase = "action"
+                if index + 1 < self.max_steps and hasattr(self.planner, "recover_step"):
+                    self._recover(context, failure("verification", "Fixed acceptance checks did not pass", checks=checks))
                 continue
-            document = self._normalize({"commands": step["commands"]}, available, read_only or phase in {"research", "reconcile"})
-            if phase in {"research", "reconcile"} and all(c["action"].startswith("system.") for c in document["commands"]):
-                raise ValueError("Research must inspect project state, not only system capabilities")
-            signatures = self._signatures(document["commands"])
-            if any(signature in mutations for signature in signatures):
-                raise ValueError("Repeated identical mutation blocked; inspect state and revise the step")
+            try:
+                document = self._normalize({"commands": step["commands"]}, available, read_only or phase in {"research", "reconcile"})
+                settings = getattr(self.planner, 'profile', {})
+                document = authorize(document, available, read_only=read_only or phase == 'reconcile',
+                                     max_mutations=settings.get('max_mutations'), max_reads=settings.get('max_reads'))
+                if phase in {"research", "reconcile"} and all(c["action"].startswith("system.") for c in document["commands"]):
+                    raise ValueError("Research must inspect project state, not only system capabilities")
+                signatures = self._signatures(document["commands"])
+                if any(signature in mutations for signature in signatures):
+                    raise ValueError("Repeated identical mutation blocked; inspect state and revise the step")
+            except ValueError as exc:
+                if bounded_plan:
+                    return {'success': False, 'phase': 'preflight', 'error': str(exc)}
+                if not hasattr(self.planner, "recover_step"):
+                    raise
+                self._recover(context, failure("plan_validation", exc))
+                phase = "reconcile"
+                continue
             # Reserve enough commands for the real submission before starting preflight.
-            if self.command_count + len(document["commands"]) * 2 > self.max_commands:
+            verification_reserve = (len(self.criteria) + len((verify or {}).get('commands', []))) if bounded_plan else 0
+            if self.command_count + len(document["commands"]) * 2 + verification_reserve > self.max_commands:
                 raise RuntimeError("Task command budget exhausted")
             preflight = self._submit(dict(document, dry_run=True), "preflight")
             if not preflight.get("success"):
                 self.history.append({"phase": "preflight", "document": document, "result": preflight})
                 self._persist()
+                if bounded_plan:
+                    err = '; '.join(c.get('error', '') for c in preflight.get('commands', []) if c.get('error')) or 'Bounded plan preflight failed'
+                    return {'success': False, 'phase': 'preflight', 'error': err, 'result': preflight}
+                phase = 'reconcile'
+                context['phase'] = phase
+                if index + 1 < self.max_steps and hasattr(self.planner, "recover_step"):
+                    if self._recover(context, failure("preflight", "Plan was rejected before execution; no commands were executed")):
+                        phase = 'action'
                 continue
             mutations.update(signatures)
             result = self._submit(dict(document, dry_run=False), phase)
+            if signatures:
+                self.last_observation_digest = None
+                self.repeated_observations = 0
+                self.observation_visits.clear()
             self.last_execution = result
             self.history.append({"phase": phase, "document": document, "result": result})
             self._persist()
+            if bounded_plan:
+                if not result.get('success') or any(c.get('skipped') for c in result['commands']):
+                    err = '; '.join(c.get('error', '') for c in result.get('commands', []) if c.get('error')) or 'Bounded plan execution failed'
+                    return {'success': False, 'phase': 'action', 'error': err, 'result': result}
+                bounded_executed = True
+                if result.get('viewport_capture') and hasattr(self.planner, 'review_viewport_capture'):
+                    vlm_review = self.planner.review_viewport_capture(task, result['viewport_capture'], bounded_plan)
+                    if vlm_review is not None:
+                        self._event({'kind': 'viewport_vlm_review', 'viewport_capture': result['viewport_capture'], 'review': vlm_review})
+                        if vlm_review.get('verdict') == 'needs_adjustment' and vlm_review.get('adjustments'):
+                            adj_cmds = [
+                                {'id': f'vlm_adj_{k}', 'action': 'level.set_actor_transform',
+                                 'arguments': {'actor_label': item['actor_label'],
+                                               'transform': {f: item[f] for f in ('location', 'rotation', 'scale') if f in item}}}
+                                for k, item in enumerate(vlm_review['adjustments'], 1)
+                            ]
+                            if self.command_count + len(adj_cmds) + len(self.criteria) <= self.max_commands:
+                                adj_res = self._submit({'commands': adj_cmds}, 'action')
+                                self.history.append({'phase': 'vlm_adjustment', 'document': {'commands': adj_cmds}, 'result': adj_res})
+                                if adj_res.get('success'):
+                                    for item in vlm_review['adjustments']:
+                                        for crit in self.criteria:
+                                            val = crit.get('value')
+                                            if isinstance(val, dict) and val.get('label') == item['actor_label']:
+                                                for f in ('location', 'rotation', 'scale'):
+                                                    if f in item:
+                                                        val[f] = item[f]
+                                    self._persist()
             phase = "action" if result.get("success") else "reconcile"
+            context["phase"] = phase
+            if not result.get("success") and index + 1 < self.max_steps and hasattr(self.planner, "recover_step"):
+                failed_commands = [{k: v for k, v in c.items() if k in {"id", "action", "success", "error", "error_code", "changed_objects"}} for c in result["commands"] if not c.get("success")]
+                if self._recover(context, failure("execution", "Known Unreal command failure", commands=failed_commands)):
+                    phase = "action"
+            elif all(not is_mutating(c) for c in document["commands"]):
+                evidence = {'commands': [command_key(c) for c in document['commands']], 'result': semantic_result(result)}
+                digest = signature(evidence)
+                self.observation_visits[digest] = self.observation_visits.get(digest, 0) + 1
+                self.repeated_observations = self.observation_visits[digest]
+                self.last_observation_digest = digest
+                if self.repeated_observations >= 2 and index + 1 < self.max_steps and hasattr(self.planner, "recover_step"):
+                    self._recover(context, failure("stagnation", "Repeated identical read produced no new evidence"))
         return {"success": False, "phase": "budget", "error": "Step budget exhausted before task acceptance passed"}
+
+    def _next_step(self, task, context):
+        while True:
+            try:
+                state = derive_state(task, self.events, self.criteria, context.get('phase'))
+                context['control_state'] = {k: state[k] for k in ('basis', 'phase', 'remaining_checks', 'confirmed_changes', 'last_error', 'mutation_epoch', 'budgets_used', 'backend_revision', 'backends')}
+                cached = {**state['help_cache'], **context.get('known_help', {})}
+                names = {m['name'] for m in context['action_catalog']}
+                context['known_help'] = {query: tool_help(context['action_catalog'], query, context.get('phase', 'action'))
+                                         for query, value in cached.items() if not value.get('name') or value.get('name') in names}
+                step = self.planner.next_step(task, context)
+                return resolve_known_help(step, context['action_catalog'], context['known_help'], context.get('phase', 'action'), self._event)
+            except PlanningFailure as exc:
+                self._recover(context, failure(getattr(exc, 'category', 'protocol'), exc))
+
+    def _recover_initial_read(self, context, available, phase, result):
+        """Known read/preflight failures can change approach before criteria exist."""
+        while not result.get('success'):
+            recovery_context = {**context, 'phase': phase, 'criteria': copy.deepcopy(self.criteria),
+                                'history': copy.deepcopy(self.history),
+                                'steps_remaining': self.max_steps - self.step_count}
+            inspected = self._recover(recovery_context, failure('research_execution', 'Initial project inspection failed', result=compact(result)))
+            if inspected:
+                return self.last_execution
+            while True:
+                if self.step_count >= self.max_steps:
+                    raise RecoveryStopped('Step budget exhausted while repairing initial inspection')
+                self.step_count += 1
+                step = self._next_step(self.task, recovery_context)
+                self._event({"kind": "agent_step", "index": self.step_count - 1, "step": step})
+                if not isinstance(step, dict) or step.get('status') != 'help':
+                    break
+                self._provide_help(step, context, context['action_catalog'], phase)
+                recovery_context = {**context, 'phase': phase, 'criteria': copy.deepcopy(self.criteria),
+                                    'history': copy.deepcopy(self.history),
+                                    'steps_remaining': self.max_steps - self.step_count}
+            if not isinstance(step, dict) or step.get('status') != 'act':
+                raise RecoveryStopped('Initial inspection recovery requires a read action')
+            document = self._normalize({'commands': step.get('commands')}, available, True)
+            if all(c['action'].startswith('system.') for c in document['commands']):
+                raise RecoveryStopped('Recovery must inspect actual project state')
+            result = self._submit(dict(document, dry_run=True), phase + '_preflight')
+            if result.get('success'):
+                result = self._submit(dict(document, dry_run=False), phase)
+            self.history.append({'phase': phase, 'document': document, 'result': result})
+        return result
+
+    def _recover(self, context, problem):
+        if problem['category'] in TERMINAL_FAILURES:
+            raise RecoveryStopped(problem['category'] + ': ' + problem['error'] + '; no additional model recovery request submitted', problem['category'])
+        if not hasattr(self.planner, "recover_step"):
+            raise RecoveryStopped(problem["error"])
+        while self.recovery_count < self.max_recoveries:
+            self._remaining()
+            self.recovery_count += 1
+            self._event({"kind": "recovery_started", "attempt": self.recovery_count, "failure": problem})
+            recovery_context = {**context, "history": copy.deepcopy(self.history), "criteria": copy.deepcopy(self.criteria),
+                                "probe_overrides": copy.deepcopy(self.probe_overrides), "completed_changes": sorted(self.changed),
+                                "remaining_recoveries": self.max_recoveries - self.recovery_count}
+            try:
+                decision = self.planner.recover_step(self.task, recovery_context, problem)
+                if not isinstance(decision, dict):
+                    raise ValueError("Recovery decision must be an object")
+                strategy = decision.get("strategy")
+                state = derive_state(self.task, self.events, self.criteria)
+                key = strategy_key(decision)
+                if any(e.get('kind') == 'recovery_decision' and e.get('basis') == state['basis'] and e.get('strategy_key') == key for e in self.events):
+                    self.recovery_count -= 1
+                    self._event({'kind': 'recovery_duplicate', 'strategy_key': key, 'basis': state['basis']})
+                    raise RecoveryStopped('Recovery strategy already attempted with unchanged facts; task stopped without repeating it')
+                self._event({"kind": "recovery_decision", "decision": decision, 'basis': state['basis'], 'strategy_key': key})
+                if strategy == "stop":
+                    raise RecoveryStopped(decision.get("reason") or "Recovery could not find a valid approach")
+                if strategy == "help":
+                    self._provide_help({"commands": [], "help_query": decision.get("help_query")}, context, context["action_catalog"], context.get("phase", "reconcile"))
+                elif strategy == "inspect":
+                    available = {m["name"] for m in context["action_catalog"]}
+                    document = self._normalize({"commands": decision.get("commands")}, available, True)
+                    if all(c["action"].startswith("system.") for c in document["commands"]):
+                        raise ValueError("Recovery must inspect project evidence")
+                    result = self._submit(document, "recovery_inspect")
+                    self.history.append({"phase": "recovery_inspect", "document": document, "result": result})
+                    if not result["success"]:
+                        raise ValueError("Recovery inspection failed; choose another tool or approach")
+                elif strategy == "revise_probe":
+                    proposed = revise_probe(self.criteria, self.probe_overrides, decision.get("criterion_id"), decision.get("arguments"), self.task)
+                    event = {"kind": "probe_revision", "criterion_id": decision["criterion_id"], "patch": decision["arguments"], "reason": decision.get("reason", "")}
+                    self.probe_overrides = proposed
+                    self._event(event)
+                    context["probe_overrides"] = copy.deepcopy(proposed)
+                elif strategy == "replan":
+                    if not isinstance(decision.get("approach"), str) or not decision["approach"].strip():
+                        raise ValueError("Replan needs a new approach")
+                else:
+                    raise ValueError("Unknown recovery strategy")
+                context["recovery"] = {"failure": problem, "strategy": strategy, "approach": decision.get("approach", decision.get("reason", ""))}
+                context["history"] = copy.deepcopy(self.history)
+                self.history.append({"phase": "recovery", "failure": problem, "decision": decision})
+                self._persist()
+                return strategy == "inspect"
+            except (PlanningFailure, ValueError) as exc:
+                self._event({"kind": "recovery_rejected", "error": str(exc)})
+                problem = failure("recovery_validation", exc, previous_category=problem["category"])
+        raise RecoveryStopped("Automatic recovery budget exhausted; " + problem["error"])
+
+    def _restore_probe_overrides(self, saved):
+        self.probe_overrides = restore_probes(self.criteria, saved["events"], self.task, saved.get("probe_overrides"))
+
+    def _provide_help(self, step, context, catalog, phase):
+        if step.get("commands") != []:
+            raise ValueError("Help steps require an empty commands array")
+        result = tool_help(catalog, step.get("help_query"), phase)
+        query = result.get('name') or ' '.join(step['help_query'].strip().casefold().split())
+        known = context.setdefault('known_help', {})
+        if known.get(query) == result:
+            raise RecoveryStopped('Repeated known tool contract; no additional model/recovery request submitted')
+        known[query] = result
+        context["tool_help"] = result
+        self.history.append({"phase": "tool_help", "query": step["help_query"], "result": result})
+        self._event({"kind": "tool_help", "query": query, "phase": phase, "result": result})

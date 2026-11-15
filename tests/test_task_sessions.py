@@ -158,13 +158,36 @@ class SessionTests(unittest.TestCase):
 
     def test_provider_includes_previous_task_in_both_requests(self):
         from unittest.mock import patch
+        from unreal_harness.observability import summarize_previous_task
         context = {"action_catalog": describe_contract(["content.list"]), "phase": "research", "criteria": [],
                    "history": [], "steps_remaining": 8, "read_only": True,
                    "previous_task": {"task": "inspect /Game/Target", "history": []}}
-        planner = OpenAICompatiblePlanner(model="test")
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model="test")
         with patch.object(planner, "_structured", return_value=RESEARCH) as request:
             planner.next_step("inspect it", context)
-            self.assertEqual(request.call_args.args[1]["previous_task"], context["previous_task"])
+            self.assertEqual(request.call_args.args[1]["previous_task"], summarize_previous_task(context["previous_task"]))
         with patch.object(planner, "_structured", return_value={}) as request:
             planner.prepare_task("inspect it", context)
-            self.assertEqual(request.call_args.args[1]["previous_task"], context["previous_task"])
+            self.assertEqual(request.call_args.args[1]["previous_task"], summarize_previous_task(context["previous_task"]))
+
+    def test_legacy_followup_history_fits_routing_budget_without_losing_identity(self):
+        from unittest.mock import patch
+        previous = {"task_id": "a" * 32, "task": "Create Sphere", "history": [
+            {"phase": "action", "result": {"changed_objects": ["/Temp/Map.Sphere"],
+                 "commands": [{"changed_objects": ["/Temp/Map.Sphere"],
+                               "data": {"actor_label": "Sphere", "details": "x" * 50000}}]}}
+        ]}
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model="test")
+        context = {"action_catalog": describe_contract(), "phase": "research", "criteria": [],
+                   "history": [], "steps_remaining": 8, "read_only": False,
+                   "host_discovery": True, "previous_task": previous}
+        answer = {"choices": [{"message": {"content": '{"actions":["level.create_primitive"]}'}}]}
+        with patch.object(planner, "_request", return_value=answer) as request:
+            step = planner.next_step("Create a simple car", context)
+        payload = json.loads(request.call_args.args[0]["messages"][1]["content"])
+        self.assertEqual(step["commands"][0]["action"], "level.inspect")
+        self.assertNotIn("history", payload["previous_task"])
+        self.assertIn({"actor_label": "Sphere"}, payload["previous_task"]["targets"])
+        self.assertIn({"path": "/Temp/Map.Sphere"}, payload["previous_task"]["targets"])
+        self.assertEqual(payload["previous_task"]["task_id"], previous["task_id"])
+        self.assertEqual(len(previous["history"][0]["result"]["commands"][0]["data"]["details"]), 50000)
