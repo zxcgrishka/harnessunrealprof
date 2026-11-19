@@ -7,7 +7,7 @@ from .action_contract import ACTION_METADATA, validate_document
 
 def render(value, root):
     if isinstance(value, str):
-        return value.replace("{root}", root)
+        return value.replace("{root}", root).replace('{label}', root.replace('/', '_').strip('_'))
     if isinstance(value, dict):
         return {key: render(item, root) for key, item in value.items()}
     if isinstance(value, list):
@@ -26,6 +26,8 @@ def load_suite(path):
         ids.add(case["id"])
         if not isinstance(case.get("task"), str) or not case["task"].strip() or type(case.get("read_only", False)) is not bool:
             raise ValueError("Cases require a task string and a boolean read_only mode")
+        if type(case.get('inject_known_failure', False)) is not bool:
+            raise ValueError('inject_known_failure must be boolean')
         if case.get("expected", "success") not in {"success", "unsupported"}:
             raise ValueError("Case expected must be success or unsupported")
         concrete = render(case, "/Game/HarnessAgentEvals/Validation")

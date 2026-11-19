@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class AgentEvaluationTests(unittest.TestCase):
     def test_shipped_suite_contains_real_prompts_and_golden_checks(self):
         suite = load_suite(ROOT / "evals/agent-tasks.json")
-        self.assertEqual(len(suite["cases"]), 5)
+        self.assertIn('blueprint_component', {c['id'] for c in suite['cases']})
         self.assertTrue(any(c.get("read_only") for c in suite["cases"]))
         self.assertTrue(any(c.get("expected") == "unsupported" for c in suite["cases"]))
 

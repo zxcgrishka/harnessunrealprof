@@ -56,9 +56,17 @@ def main():
         project.mkdir()
         (project / "Test.uproject").write_text(json.dumps({"EngineAssociation": "5.8"}), encoding="utf-8")
         run([console, "tasks", "--project", project, "--json"], workspace, env)
+        run([console, "memory", "--project", project], workspace, env)
         runtime = project / "Content/Python"
         runtime.mkdir(parents=True)
         (runtime / "execute_actions.py").write_text("# distribution fixture", encoding="utf-8")
+        # An unresolved request keeps this offline shell check from invoking an SDK.
+        (runtime / "harness.pending.json").write_text('{"run_id":"fixture"}', encoding="utf-8")
+        env["LOCALAPPDATA"] = str(workspace / "local")
+        env["XDG_CACHE_HOME"] = str(workspace / "local")
+        run([python, "-I", "-c", "from unreal_harness.project_setup import distribution_root; "
+             "assert (distribution_root() / 'templates/unreal-project/Plugins/UnrealCodexGraph/UnrealCodexGraph.uplugin').is_file(); "
+             "print(distribution_root())"], workspace, env)
         settings = workspace / "config/UnrealHarness/settings.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"version": 1, "project": str(project / "Test.uproject"),

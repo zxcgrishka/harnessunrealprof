@@ -27,3 +27,6 @@ py-modules = []
 
 [tool.setuptools.packages.find]
 include = ["unreal_harness*"]
+
+[tool.setuptools.package-data]
+unreal_harness = ["_resources.zip"]

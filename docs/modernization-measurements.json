@@ -1,0 +1,304 @@
+{
+  "mode": "A only; no real inference or native execution",
+  "comparison": "same revision, ordinary agent vs enabled recipes; capability probe excluded (warm-cache configuration)",
+  "cases": [
+    {
+      "scenario": "folder",
+      "mode": "ordinary_agent",
+      "verification_mode": "A: simulation",
+      "llm_requests": 7,
+      "input_characters": 69439,
+      "estimated_input_tokens": 34721,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 868,
+      "steps": 3,
+      "native_commands": 4,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Target"
+      ]
+    },
+    {
+      "scenario": "folder",
+      "mode": "fast",
+      "verification_mode": "A: simulation",
+      "llm_requests": 1,
+      "input_characters": 3744,
+      "estimated_input_tokens": 1872,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 62,
+      "steps": 3,
+      "native_commands": 4,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Target"
+      ]
+    },
+    {
+      "scenario": "nested_folder",
+      "mode": "ordinary_agent",
+      "verification_mode": "A: simulation",
+      "llm_requests": 7,
+      "input_characters": 69791,
+      "estimated_input_tokens": 34898,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 912,
+      "steps": 3,
+      "native_commands": 4,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Environment/Rocks"
+      ]
+    },
+    {
+      "scenario": "nested_folder",
+      "mode": "fast",
+      "verification_mode": "A: simulation",
+      "llm_requests": 1,
+      "input_characters": 3821,
+      "estimated_input_tokens": 1911,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 73,
+      "steps": 3,
+      "native_commands": 4,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Environment/Rocks"
+      ]
+    },
+    {
+      "scenario": "material",
+      "mode": "ordinary_agent",
+      "verification_mode": "A: simulation",
+      "llm_requests": 7,
+      "input_characters": 74961,
+      "estimated_input_tokens": 37482,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 1688,
+      "steps": 3,
+      "native_commands": 6,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Materials/M_Test"
+      ]
+    },
+    {
+      "scenario": "material",
+      "mode": "fast",
+      "verification_mode": "A: simulation",
+      "llm_requests": 1,
+      "input_characters": 3959,
+      "estimated_input_tokens": 1980,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 154,
+      "steps": 3,
+      "native_commands": 6,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Materials/M_Test"
+      ]
+    },
+    {
+      "scenario": "material_instance",
+      "mode": "ordinary_agent",
+      "verification_mode": "A: simulation",
+      "llm_requests": 7,
+      "input_characters": 69616,
+      "estimated_input_tokens": 34809,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 1038,
+      "steps": 3,
+      "native_commands": 4,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Materials/MI_Test"
+      ]
+    },
+    {
+      "scenario": "material_instance",
+      "mode": "fast",
+      "verification_mode": "A: simulation",
+      "llm_requests": 1,
+      "input_characters": 3848,
+      "estimated_input_tokens": 1924,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 127,
+      "steps": 3,
+      "native_commands": 4,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Materials/MI_Test"
+      ]
+    },
+    {
+      "scenario": "object_read",
+      "mode": "ordinary_agent",
+      "verification_mode": "A: simulation",
+      "llm_requests": 5,
+      "input_characters": 44720,
+      "estimated_input_tokens": 22362,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 703,
+      "steps": 2,
+      "native_commands": 3,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": []
+    },
+    {
+      "scenario": "object_read",
+      "mode": "fast",
+      "verification_mode": "A: simulation",
+      "llm_requests": 1,
+      "input_characters": 1908,
+      "estimated_input_tokens": 954,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 107,
+      "steps": 2,
+      "native_commands": 3,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": []
+    },
+    {
+      "scenario": "two_objects",
+      "mode": "ordinary_agent",
+      "verification_mode": "A: simulation",
+      "llm_requests": 7,
+      "input_characters": 74937,
+      "estimated_input_tokens": 37470,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 1194,
+      "steps": 3,
+      "native_commands": 6,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "Sphere_A",
+        "Sphere_B"
+      ]
+    },
+    {
+      "scenario": "two_objects",
+      "mode": "fast",
+      "verification_mode": "A: simulation",
+      "llm_requests": 7,
+      "input_characters": 74937,
+      "estimated_input_tokens": 37470,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 1194,
+      "steps": 3,
+      "native_commands": 6,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "Sphere_A",
+        "Sphere_B"
+      ]
+    },
+    {
+      "scenario": "command_failure",
+      "mode": "ordinary_agent",
+      "verification_mode": "A: simulation",
+      "llm_requests": 10,
+      "input_characters": 107385,
+      "estimated_input_tokens": 53696,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 1288,
+      "steps": 4,
+      "native_commands": 6,
+      "recoveries": 1,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Retry"
+      ]
+    },
+    {
+      "scenario": "command_failure",
+      "mode": "fast",
+      "verification_mode": "A: simulation",
+      "llm_requests": 1,
+      "input_characters": 3737,
+      "estimated_input_tokens": 1869,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 61,
+      "steps": 4,
+      "native_commands": 6,
+      "recoveries": 1,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": [
+        "/Game/Retry"
+      ]
+    },
+    {
+      "scenario": "large_read",
+      "mode": "ordinary_agent",
+      "verification_mode": "A: simulation",
+      "llm_requests": 5,
+      "input_characters": 47955,
+      "estimated_input_tokens": 23979,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 684,
+      "steps": 2,
+      "native_commands": 3,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": []
+    },
+    {
+      "scenario": "large_read",
+      "mode": "fast",
+      "verification_mode": "A: simulation",
+      "llm_requests": 1,
+      "input_characters": 1902,
+      "estimated_input_tokens": 951,
+      "token_method": "UTF-8 bytes / 2 estimate",
+      "output_characters": 102,
+      "steps": 2,
+      "native_commands": 3,
+      "recoveries": 0,
+      "complete": true,
+      "independent_state_check": true,
+      "error": null,
+      "changed_objects": []
+    }
+  ]
+}

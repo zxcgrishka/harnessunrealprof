@@ -5,10 +5,13 @@ from .codec import CodecError, encode, require_enum, require_struct, require_typ
 from .execution import FileExecutionTransport, UnrealExecutionError
 from .task_agent import TaskAgent
 from .hooks import Hooks, HookError
+from .memory import ProjectMemory, MemoryStoreError
 
 __all__ = [
     "AgentRun",
     "TaskAgent",
+    "ProjectMemory",
+    "MemoryStoreError",
     "Hooks",
     "HookError",
     "CodecError",

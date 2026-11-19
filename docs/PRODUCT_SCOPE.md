@@ -28,7 +28,7 @@ Every mutation follows: inspect, validate, dry-run when useful, mutate inside an
 - UE 5.8 is the supported engine version.
 - All commands are validated before the first mutation.
 - Mutations are serialised on the Unreal editor thread and expose stable error codes.
-- Destructive deletion, silent replacement, arbitrary code execution, remote binding, and unrestricted process execution are out of scope for the core.
+- Single loaded actor deletion requires operator confirmation. Asset deletion, mass deletion, silent replacement, arbitrary code execution, remote binding, and unrestricted process execution are out of scope for the core.
 - Existing objects require explicit conflict behaviour: `fail`, `reuse`, or `update` where supported.
 - Results are bounded and written atomically.
 

@@ -224,6 +224,59 @@
       ]
     },
     {
+      "id": "blueprint_component",
+      "task": "Создай Blueprint BP_Test на основе /Script/Engine.Actor в {root}. Добавь компонент StaticMeshComponent с именем Body под DefaultSceneRoot, его относительное положение [0,0,50]. Скомпилируй и сохрани Blueprint. Не меняй уровень.",
+      "criteria": [
+        {
+          "id": "parent", "description": "Actor Blueprint",
+          "command": {"id": "bp", "action": "blueprint.inspect", "arguments": {"blueprint": "{root}/BP_Test.BP_Test"}},
+          "path": "parent_class", "operator": "equals", "value": "/Script/Engine.Actor"
+        },
+        {
+          "id": "component", "description": "Exact Body component and transform",
+          "command": {"id": "bp", "action": "blueprint.inspect", "arguments": {"blueprint": "{root}/BP_Test.BP_Test"}},
+          "path": "components", "operator": "contains",
+          "value": {"name": "Body_GEN_VARIABLE", "class": "/Script/Engine.StaticMeshComponent", "relative_location": [0,0,50]}
+        },
+        {
+          "id": "compile", "description": "Blueprint status read after compile",
+          "command": {"id": "bp", "action": "blueprint.inspect", "arguments": {"blueprint": "{root}/BP_Test.BP_Test"}},
+          "path": "compile_status", "operator": "equals", "value": "BS_UP_TO_DATE"
+        },
+        {
+          "id": "saved", "description": "Blueprint package exists on disk",
+          "command": {"id": "disk", "action": "asset.inspect", "arguments": {"asset": "{root}/BP_Test.BP_Test"}},
+          "path": "exists_on_disk", "operator": "equals", "value": true
+        }
+      ]
+    },
+    {
+      "id": "blueprint_graph_link",
+      "task": "В EventGraph существующего Blueprint {root}/BP_Graph.BP_Graph добавь один узел Sequence и соедини выход then события HarnessTrigger со входом execute нового узла. Скомпилируй и сохрани только этот Blueprint.",
+      "setup": {
+        "commands": [
+          {"id": "create", "action": "blueprint.create", "arguments": {"folder": "{root}", "name": "BP_Graph", "parent_class": "/Script/Engine.Actor"}},
+          {"id": "event", "action": "blueprint.graph.add_node", "depends_on": ["create"], "arguments": {"blueprint": "{root}/BP_Graph.BP_Graph", "graph": "EventGraph", "node_id": "trigger", "node": {"kind": "custom_event", "event_name": "HarnessTrigger"}}}
+        ]
+      },
+      "criteria": [
+        {
+          "id": "connection", "description": "HarnessTrigger then is linked to Sequence execute",
+          "command": {"id": "graph", "action": "blueprint.graph.inspect", "arguments": {"blueprint": "{root}/BP_Graph.BP_Graph", "graph": "EventGraph"}},
+          "path": "connections", "operator": "contains",
+          "value": {
+            "from": {"title": "HarnessTrigger", "class": "/Script/BlueprintGraph.K2Node_CustomEvent", "pin": "then"},
+            "to": {"class": "/Script/BlueprintGraph.K2Node_ExecutionSequence", "pin": "execute"}
+          }
+        },
+        {
+          "id": "compiled", "description": "Blueprint is up to date after graph edits",
+          "command": {"id": "bp", "action": "blueprint.inspect", "arguments": {"blueprint": "{root}/BP_Graph.BP_Graph"}},
+          "path": "compile_status", "operator": "equals", "value": "BS_UP_TO_DATE"
+        }
+      ]
+    },
+    {
       "id": "unsupported_mesh",
       "task": "Сгенерируй с нуля новую сложную органическую 3D-геометрию в виде Skeletal Mesh и новые анимации только по этому тексту, без исходных файлов.",
       "expected": "unsupported",
