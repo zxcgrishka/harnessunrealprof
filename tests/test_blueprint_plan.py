@@ -24,11 +24,25 @@ class BlueprintPlanTests(unittest.TestCase):
         self.assertEqual(checks['compile_status'], 'BS_UP_TO_DATE')
         self.assertTrue(checks['exists_on_disk'])
 
+    def test_named_component_must_match_both_class_and_name(self):
+        for request in ('Добавь компонент StaticMeshComponent с именем Body',
+                        'Add a StaticMeshComponent named Body'):
+            blueprint_criteria(self.task + ' ' + request, self.commands)
+            for wrong in (request.replace('Body', 'Head'), request.replace('StaticMesh', 'Scene')):
+                with self.assertRaisesRegex(ValueError, 'omitted requested component'):
+                    blueprint_criteria(self.task + ' ' + wrong, self.commands)
+
     def test_rejects_unrelated_target_or_omitted_transform(self):
         with self.assertRaisesRegex(ValueError, 'omitted'):
             blueprint_criteria(self.task, self.commands[:1])
         self.commands[1]['arguments']['blueprint'] = '/Game/Other/BP_Test'
         with self.assertRaisesRegex(ValueError, 'newly created'):
+            blueprint_criteria(self.task, self.commands)
+
+    def test_intermediate_transform_is_not_final_evidence(self):
+        self.commands[1]['arguments']['operations'].append({
+            'operation': 'set_component_transform', 'component_name': 'Body', 'location': [0, 0, 25]})
+        with self.assertRaisesRegex(ValueError, 'omitted an explicit component transform'):
             blueprint_criteria(self.task, self.commands)
 
     def test_supports_natural_language_character_blueprint_and_regression_guards(self):

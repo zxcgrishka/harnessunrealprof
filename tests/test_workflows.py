@@ -9,13 +9,123 @@ from unreal_harness.action_contract import describe_contract, validate_document,
 from unreal_harness.control import resolve_selection
 from unreal_harness.guidance import resolve_known_help, workflow_guidance, tool_help
 from unreal_harness.policy import read_catalog
-from unreal_harness.providers import OpenAICompatiblePlanner, command_schema, wire_schema, preparation_schemas
+from unreal_harness.providers import OpenAICompatiblePlanner, PlanningFailure, command_schema, wire_schema, preparation_schemas
 from unreal_harness.protocol import criteria_errors
 from unreal_harness.comparisons import normalize_projections
 from unreal_harness.verification import build_verification, evaluate_verification
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_playable_outcome_routes_to_runtime_verification_before_authoring(self):
+        planner = OpenAICompatiblePlanner(model='fixture', max_corrections=0, profile={'probe_schema': False})
+        task = 'Создай шутер'
+        context = {'action_catalog': describe_contract(), 'phase': 'research', 'criteria': [], 'history': [],
+                   'host_discovery': True, 'steps_remaining': 5, 'read_only': False}
+
+        def reply(value):
+            return {'choices': [{'message': {'content': json.dumps(value)}, 'finish_reason': 'stop'}]}
+
+        selection = {'outcome': 'playable', 'actions': ['blueprint.create', 'level.create_primitive']}
+        with patch.object(planner, '_request', return_value=reply(selection)):
+            discovery = planner.next_step(task, context)
+        self.assertIn('gameplay.inspect_level', {command['action'] for command in discovery['commands']})
+        self.assertTrue(any(command['action'] == 'asset.search' and command['arguments'] == {'path': '/Game', 'limit': 30}
+                            for command in discovery['commands']))
+        self.assertIsNone(planner.prepare_bounded_plan(task, context))
+
+        mode = '/Script/Engine.GameMode'
+        play = {'id': 'play', 'description': 'Play check', 'command': {
+            'id': 'play', 'action': 'gameplay.verify_startup', 'arguments': {
+                'world': '/Game/Arena.Arena', 'game_mode': mode, 'pawn': '/Script/Engine.DefaultPawn'}},
+            'path': 'game_mode', 'operator': 'equals', 'value': mode}
+        response = {'status': 'ready', 'goal': task, 'criteria': []}
+        with patch.object(planner, '_request', return_value=reply(response)):
+            with self.assertRaisesRegex(PlanningFailure, 'requires the play test arguments'):
+                planner.prepare_task(task, context)
+        arguments = play['command']['arguments']
+        response['play'] = arguments
+        arguments['steps'] = [{'kind': 'move_pawn', 'location': [0, 0, 0]}]
+        with patch.object(planner, '_request', return_value=reply(response)):
+            with self.assertRaisesRegex(PlanningFailure, 'requires at least one behavior assertion'):
+                planner.prepare_task(task, context)
+        arguments['steps'].append({'kind': 'assert_overlap', 'tag': 'Target', 'equals': True})
+        play['description'] = 'Verify requested behavior in Play'
+        with patch.object(planner, '_request', return_value=reply(response)):
+            self.assertEqual(planner.prepare_task(task, context)['criteria'], [play])
+
+    def test_explicit_play_request_keeps_runtime_checks_when_router_omits_them(self):
+        planner = OpenAICompatiblePlanner(model='fixture', max_corrections=0, profile={'probe_schema': False})
+        task = 'Create /Game/Check and verify in Play that the mode starts'
+        context = {'action_catalog': describe_contract(), 'phase': 'research', 'criteria': [], 'history': [],
+                   'host_discovery': True, 'steps_remaining': 5, 'read_only': False}
+        with patch.object(planner, '_select_actions', return_value={'content.create_folder'}):
+            step = planner.next_step(task, context)
+        self.assertIn('gameplay.inspect_level', {c['action'] for c in step['commands']})
+        self.assertTrue(any(c['action'] == 'asset.search' and c['arguments'].get('class') == 'InputAction'
+                            for c in step['commands']))
+        folder = {'id': 'folder', 'description': 'Folder exists', 'command': {
+            'id': 'folder', 'action': 'content.list', 'arguments': {'path': '/Game/Check'}},
+            'path': 'directory_exists', 'operator': 'equals', 'value': True}
+        response = {'status': 'ready', 'goal': task, 'criteria': [folder]}
+
+        def reply(value):
+            return {'choices': [{'message': {'content': json.dumps(value)}, 'finish_reason': 'stop'}]}
+
+        with patch.object(planner, '_request', return_value=reply(response)):
+            with self.assertRaisesRegex(PlanningFailure, 'explicitly requires a Play test'):
+                planner.prepare_task(task, context)
+        mode = '/Script/Engine.GameMode'
+        play = {'id': 'play', 'description': 'Mode starts', 'command': {
+            'id': 'play', 'action': 'gameplay.verify_startup', 'arguments': {
+                'world': '/Game/Arena.Arena', 'game_mode': mode, 'pawn': '/Script/Engine.DefaultPawn'}},
+            'path': 'game_mode', 'operator': 'equals', 'value': mode}
+        with patch.object(planner, '_request', return_value=reply(dict(response, criteria=[folder, play]))):
+            self.assertEqual(planner.prepare_task(task, context)['criteria'], [folder, play])
+
+        task = 'Проверь в Play, что режим запускается'
+        context = dict(context, read_only=True, play_only=True)
+        with patch.object(planner, '_select_actions') as router:
+            discovery = planner.next_step(task, context)
+        router.assert_not_called()
+        self.assertEqual({c['action'] for c in discovery['commands']}, {'gameplay.inspect_level', 'level.inspect', 'asset.search'})
+        with patch.object(planner, '_request', return_value=reply(dict(response, goal=task, criteria=[play]))):
+            self.assertEqual(planner.prepare_task(task, context)['criteria'], [play])
+
+        observed = {'world': '/Game/Arena.Arena', 'game_mode': mode, 'default_pawn': '/Script/Engine.DefaultPawn'}
+        context['history'] = [{'phase': 'research', 'result': {'commands': [
+            {'action': 'gameplay.inspect_level', 'success': True, 'data': observed},
+        ]}}]
+        task = 'Проверь в Play, что активируется Test_Zone'
+        steps = [{'kind': 'assert_property', 'target': {'tag': 'Test_Zone'}, 'property': 'Activated', 'equals': True}]
+        with patch.object(planner, '_request', return_value=reply({'status': 'ready', 'steps': steps})):
+            result = planner.prepare_task(task, context)['criteria'][0]
+        self.assertEqual(result['command']['arguments'], {
+            'world': observed['world'], 'game_mode': mode, 'pawn': observed['default_pawn'], 'steps': steps})
+        with patch.object(planner, '_request', return_value=reply({'status': 'ready', 'steps': []})):
+            with self.assertRaisesRegex(PlanningFailure, 'Missing checks for explicit requested targets'):
+                planner.prepare_task(task, context)
+
+        actor_path = observed['world'] + ':PersistentLevel.TriggerVolume_0'
+        path_steps = [dict(steps[0], target={'actor_path': actor_path})]
+        context['history'][0]['result']['commands'].append({
+            'action': 'level.inspect', 'success': True,
+            'data': {'actors': [{'path': actor_path, 'tags': ['Test_Zone']}]},
+        })
+        with patch.object(planner, '_request', return_value=reply({'status': 'ready', 'steps': path_steps})) as request:
+            criterion = planner.prepare_task(task, context)['criteria'][0]
+            self.assertEqual(criterion['command']['arguments']['steps'], path_steps)
+            payload = json.loads(request.call_args.args[0]['messages'][1]['content'])
+            self.assertEqual(payload['actor_targets'], [{
+                'requested_names': ['Test_Zone'], 'target': {'actor_path': actor_path}, 'location': None}])
+            context['history'][0]['result']['commands'][-1]['data']['actors'][0]['path'] += '1'
+            with self.assertRaisesRegex(PlanningFailure, 'Missing checks for explicit requested targets'):
+                planner.prepare_task(task, context)
+        capture = {key: value for key, value in steps[0].items() if key != 'equals'}
+        capture['kind'] = 'capture_property'
+        with patch.object(planner, '_request', return_value=reply({'status': 'ready', 'steps': [capture]})):
+            with self.assertRaisesRegex(PlanningFailure, 'Missing checks for explicit requested targets'):
+                planner.prepare_task(task, context)
+
     def test_mutation_criteria_schema_cannot_emit_whole_response_existence(self):
         metadata = describe_contract(['level.inspect'])
         for concrete in (True, False):
@@ -23,6 +133,14 @@ class WorkflowTests(unittest.TestCase):
             for branch in schema['properties']['criteria']['items']['oneOf']:
                 if branch['properties']['operator']['const'] in {'exists', 'present'}:
                     self.assertEqual(branch['properties']['path'].get('minLength', 0), 1 if concrete else 0)
+
+        play = describe_contract(['gameplay.verify_startup'])
+        schema, _ = preparation_schemas(play, require_concrete=True)
+        branches = schema['properties']['criteria']['items']['oneOf']
+        self.assertEqual(len(branches), 1)
+        self.assertEqual(branches[0]['properties']['path'], {'const': 'game_mode'})
+        self.assertEqual(branches[0]['properties']['operator'], {'const': 'equals'})
+        self.assertEqual(branches[0]['properties']['value']['type'], 'string')
     def test_collection_wrapper_projection_preserves_all_predicates(self):
         value = {'label': 'RequestedObject', 'location': [10, 20, 30]}
         criterion = {'id': 'target', 'description': 'Exact requested object', 'command': {'id': 'read', 'action': 'level.inspect', 'arguments': {}},

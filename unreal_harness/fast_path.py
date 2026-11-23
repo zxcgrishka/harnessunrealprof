@@ -190,7 +190,9 @@ def ground_intent(operation, args, task):
 def explicit_requirements(task):
     """Conservative coverage guard for explicit paths/names, not intent routing."""
     paths = sorted(path for path in literal_paths(task) if path.startswith('/Game'))
-    names = re.findall(r'\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b', task)
+    # Tool names such as level.spawn_actor identify operations, not Unreal objects.
+    without_tools = re.sub(r'\b[a-z_]+\.[a-z_]+\b', lambda m: " " if m[0] in ACTION_SCHEMAS else m[0], task)
+    names = re.findall(r'\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b', without_tools)
     names += re.findall(r'(?:\b(?:label|named|actor|object|актор|объект|имя|название))\s+[`"\'«]([^`"\'»\n]{1,128})[`"\'»]', task, re.I)
     if re.search(r'\b(?:two|два|две|2)\s+(?:objects?|actors?|объект\w*|актор\w*)', task, re.I):
         names += [name for name in re.findall(r'[`"\'«]([^`"\'»\n]{1,128})[`"\'»]', task) if not name.startswith('/')]
@@ -200,24 +202,65 @@ def explicit_requirements(task):
     return list(dict.fromkeys(paths + names))
 
 
-def coverage_errors(task, criteria):
+def observed_play_actors(history):
+    actors = {}
+    for entry in history:
+        if 'preflight' in entry.get('phase', ''):
+            continue
+        for reply in (entry.get('result') or {}).get('commands', []):
+            if reply.get('action') != 'level.inspect' or not reply.get('success') or reply.get('skipped'):
+                continue
+            for actor in (reply.get('data') or {}).get('actors', []):
+                path = actor.get('path')
+                if isinstance(path, str) and path:
+                    actors[path] = actor
+    return actors
+
+
+def play_actor_names(actor):
+    return {name for name in [actor.get('label'), actor.get('name'), *(actor.get('tags') or [])]
+            if isinstance(name, str) and name}
+
+
+def coverage_errors(task, criteria, observations=()):
     # Descriptions/goals are model claims, never evidence that a target is checked.
     # Query strings are substring filters; they do not assert exact actor identity.
-    targets = []
+    targets, actor_paths = [], set()
     for criterion in criteria if isinstance(criteria, list) else []:
         if not isinstance(criterion, dict):
             continue
         probe = criterion.get('command', {})
-        args = probe.get('arguments', {}) if isinstance(probe, dict) else {}
-        targets.append({'target': {k: v for k, v in args.items() if k in {'path', 'object', 'asset', 'material', 'blueprint'}},
+        if not isinstance(probe, dict) or not isinstance(probe.get('arguments', {}), dict):
+            continue
+        args = probe.get('arguments', {})
+        target = {k: v for k, v in args.items() if k in {'path', 'object', 'asset', 'material', 'blueprint'}}
+        if probe.get('action') == 'gameplay.verify_startup':
+            target.update({k: args[k] for k in ('world', 'game_mode', 'pawn') if k in args})
+            steps = args.get('steps')
+            if isinstance(steps, list):
+                target['steps'] = [{key: step[key] for key in ('asset', 'tag', 'target', 'actor_path') if key in step}
+                                   for step in steps if isinstance(step, dict) and step.get('kind') != 'capture_property']
+                for step in steps:
+                    if not isinstance(step, dict):
+                        continue
+                    selector = step if step.get('kind') == 'assert_overlap' else step.get('target')
+                    if step.get('kind') in {'assert_overlap', 'assert_property', 'assert_property_delta'} and isinstance(selector, dict):
+                        path = selector.get('actor_path')
+                        if isinstance(path, str):
+                            actor_paths.add(path)
+        targets.append({'target': target,
                         'field': criterion.get('path'), 'predicate': criterion.get('value')})
     text = json.dumps(targets, ensure_ascii=False)
-    missing = [item for item in explicit_requirements(task) if not re.search(r'(?<!\w)' + re.escape(item) + r'(?!\w)', text)]
+    actor_names = {name for path, actor in observed_play_actors(observations).items()
+                   if path in actor_paths for name in play_actor_names(actor)} if actor_paths else set()
+    missing = [item for item in explicit_requirements(task)
+               if item not in actor_names and not re.search(r'(?<!\w)' + re.escape(item) + r'(?!\w)', text)]
     if missing:
         return ['Missing checks for explicit requested targets: ' + ', '.join(missing)]
     if re.search(r'\b(two|два|две|2)\s+(objects?|actors?|объект\w*|актор\w*)', task, re.I) and len(criteria) < 2:
         return ['Two requested objects require independent checks for both']
-    return []
+    from .actor_targets import actor_coverage_errors
+    return actor_coverage_errors(task, criteria)
 
 
 def command(action, arguments, ident='fast'):

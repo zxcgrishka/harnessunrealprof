@@ -178,6 +178,8 @@ def scene_criteria(task, commands, *, history=(), scene_kind=None):
                 if args.get('level', 'current') != 'current' or args.get('asset') not in observed_mesh_paths(history):
                     raise ValueError('Placement requires a StaticMesh path returned by a successful asset read in this task')
                 expected['static_mesh'] = args['asset']
+                if 'tags' in args:
+                    expected['tags'] = args['tags']
         elif not args.get('transform'):
             raise ValueError('Transform edit must specify at least one field')
         elif any(t.get('attach_to') == label for t in targets.values()):

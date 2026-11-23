@@ -9,6 +9,11 @@ BLUEPRINT_WRITES = {'blueprint.create', 'blueprint.edit', 'blueprint.compile'}
 COMPONENT_OPS = {'add_component', 'set_component_transform'}
 
 
+def named_components(task):
+    return re.findall(r'\b(?:компонент\s+|component\s+)?(\w+Component)\s+(?:component\s+)?'
+                      r'(?:named|called|с\s+именем)\s+["«]?(\w+)', task, re.I)
+
+
 def blueprint_criteria(task, commands):
     validate_document({'commands': commands})
     if not commands or commands[0]['action'] != 'blueprint.create':
@@ -30,7 +35,6 @@ def blueprint_criteria(task, commands):
         raise ValueError('Blueprint destination is not explicitly requested')
     components = {}
     compiled = saved = True  # blueprint.create compiles and saves the new package.
-    vectors = []
     for command in commands[1:]:
         action, args = command['action'], command['arguments']
         if action not in {'blueprint.edit', 'blueprint.compile'} or args['blueprint'] not in {package, target}:
@@ -54,9 +58,15 @@ def blueprint_criteria(task, commands):
                 for field in ('location', 'rotation', 'scale'):
                     if field in operation:
                         components[component]['relative_' + field] = operation[field]
-                        vectors.append(operation[field])
     if not compiled or not saved:
         raise ValueError('The final Blueprint must be compiled and saved')
+    requested = named_components(task)
+    for kind, component in requested:
+        actual = components.get(component, {}).get('class', '').rsplit('.', 1)[-1]
+        if actual.casefold() != kind.casefold():
+            raise ValueError(f'Plan omitted requested component {kind} named {component}')
+    # A later edit can supersede an earlier transform before verification.
+    vectors = [v for record in components.values() for k, v in record.items() if k.startswith('relative_')]
     expected_classes = {create['parent_class'], *(value['class'] for value in components.values())}
     if {path for path in literal_paths(task) if path.startswith('/Script/')} - expected_classes:
         raise ValueError('Plan omitted an explicitly requested native class')
