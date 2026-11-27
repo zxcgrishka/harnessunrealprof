@@ -21,15 +21,28 @@ def missing_explicit_capability(task, available):
     return None
 
 
+def requests_play_verification(task):
+    return bool(re.search(r"\b(?:in|using|via|в|через)\s+(?:режиме\s+)?(?:play(?:\s+mode)?|pie)\b|\bplay\s+in\s+editor\b",
+                          task, re.IGNORECASE))
+
+
+def explicitly_read_only(task):
+    return any(phrase in task.casefold() for phrase in (
+        'only read', 'read-only', 'read only', 'только чтение', 'ничего не меняй',
+        'не изменяй', 'без изменений'))
+
+
 def infer_read_only(task):
     """Conservative permission guard for explicit read requests, not a planner."""
     if not isinstance(task, str):
         return False
     text = task.strip().casefold()
-    if any(p in text for p in ('only read', 'read-only', 'read only', 'только чтение', 'ничего не меняй', 'не изменяй', 'без изменений')):
+    if explicitly_read_only(text):
         return True
-    starts_read = re.match(r'^(read|inspect|show|list|прочитай|прочитать|покажи|посмотри|осмотри|проверь)\b', text)
-    writes = re.search(r'\b(create|set|modify|change|add|save|delete|remove|созда\w*|сдела\w*|измен\w*|установ\w*|постав\w*|добав\w*|сохран\w*|исправ\w*|удал\w*)\b', text)
+    starts_read = re.match(r'^(read|inspect|show|list|verify|check|find|search|найди|найти|поищи|прочитай|прочитать|покажи|посмотри|осмотри|проверь|проверить)\b', text)
+    writes = re.search(r'\b(create|set|modify|change|add|save|delete|remove|fix|move|rename|rotate|replace|'
+                       r'созда\w*|сдела\w*|измен\w*|установ\w*|постав\w*|добав\w*|сохран\w*|исправ\w*|удал\w*|'
+                       r'перемест\w*|переимен\w*|поверн\w*|замен\w*)\b', text)
     return bool(starts_read and not writes)
 
 
@@ -51,7 +64,8 @@ def read_catalog(catalog):
     return result
 
 
-def authorize(document, available=None, *, read_only=False, reconcile=False, max_mutations=None, max_reads=None):
+def authorize(document, available=None, *, read_only=False, reconcile=False, allow_play_verification=False,
+              max_mutations=None, max_reads=None):
     validate_document(document)
     document = expand_document_recipes(document)[0]
     document.pop('recipes', None)
@@ -60,7 +74,9 @@ def authorize(document, available=None, *, read_only=False, reconcile=False, max
     if available is not None and any(c['action'] not in available for c in commands):
         raise ValueError('Plan uses unavailable actions')
     writes = sum(is_mutating(c) for c in commands)
-    if (read_only or reconcile) and writes:
+    play_verification = (allow_play_verification and not reconcile and len(commands) == 1
+                         and commands[0]["action"] == "gameplay.verify_startup")
+    if (read_only or reconcile) and writes and not play_verification:
         raise ValueError('This phase permits only read-only commands')
     if max_mutations is not None and writes > max_mutations:
         raise ValueError('Step exceeds mutation budget')

@@ -15,7 +15,7 @@ class AuthoringGateTests(unittest.TestCase):
         planner = OpenAICompatiblePlanner(model='fixture', profile={'probe_schema': False})
         catalog = describe_contract(['asset.create', 'asset.describe_types'])
         with patch.object(planner, '_request', side_effect=[
-                reply({'actions': ['asset.create']}), reply({'outcome': 'mesh_authoring'})]) as request:
+                reply({'outcome': 'editor_result', 'actions': ['asset.create']}), reply({'outcome': 'mesh_authoring'})]) as request:
             selected = planner._select_actions('Build a shape with new vertices from text', catalog, {})
         self.assertFalse(selected)
         self.assertEqual(selected.missing_capability, 'mesh_authoring')
@@ -24,7 +24,7 @@ class AuthoringGateTests(unittest.TestCase):
     def test_existing_asset_placement_does_not_call_authoring_gate(self):
         planner = OpenAICompatiblePlanner(model='fixture', profile={'probe_schema': False})
         catalog = describe_contract(['asset.create', 'level.spawn_actor'])
-        with patch.object(planner, '_request', return_value=reply({'actions': ['level.spawn_actor']})) as request:
+        with patch.object(planner, '_request', return_value=reply({'outcome': 'editor_result', 'actions': ['level.spawn_actor']})) as request:
             selected = planner._select_actions('Place an existing mesh', catalog, {})
         self.assertEqual(selected, {'level.spawn_actor'})
         request.assert_called_once()

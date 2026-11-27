@@ -2,7 +2,7 @@
 import copy
 import re
 
-from .action_contract import validate_document, WORKFLOWS
+from .action_contract import check, validate_document, WORKFLOWS
 
 
 GUIDE_VERSION = "2"
@@ -32,10 +32,12 @@ def enrich_catalog(catalog, task=None):
         meta["description"] = meta.get("description") or DESCRIPTIONS.get(meta["name"], meta["name"].replace(".", " "))
         if meta["name"] == "level.inspect":
             arguments = meta["arguments_schema"]["properties"]
-            arguments["query"]["description"] = "Literal case-insensitive substring of actor name/label, not a filter expression."
-            arguments["selected_only"]["description"] = "Restrict to editor selection only when explicitly requested by the user."
-            if task is not None and not selection_requested(task):
-                arguments["selected_only"]["const"] = False
+            if "query" in arguments:
+                arguments["query"]["description"] = "Literal case-insensitive substring of actor name/label, not a filter expression."
+            if "selected_only" in arguments:
+                arguments["selected_only"]["description"] = "Restrict to editor selection only when explicitly requested by the user."
+                if task is not None and not selection_requested(task):
+                    arguments["selected_only"]["const"] = False
     return result
 
 
@@ -116,7 +118,7 @@ def tool_help(catalog, query, phase="action"):
 
 def examples_for(task, catalog, phase, feedback=None):
     """One relevant example, filtered by actual runtime capability and phase."""
-    names = {meta["name"] for meta in catalog}
+    schemas = {meta["name"]: meta["arguments_schema"] for meta in catalog}
     text = task.casefold()
     repair = feedback and (feedback.get("success") is False or feedback.get("failed_criteria"))
     if repair or phase != "action":
@@ -134,9 +136,13 @@ def examples_for(task, catalog, phase, feedback=None):
                  "material.create": {"folder": "/Game/Examples", "name": "M_Blue", "base_color": [0, 0, 1, 1], "metallic": 1, "roughness": 0.25}}
     if action == 'level.spawn_actor':
         arguments[action] = {'class': '/Script/Engine.Actor', 'actor_label': 'ExampleActor'}
-    if action not in names:
+    if action not in schemas:
         return []
     command = {"id": "example_step", "action": action, "arguments": arguments[action]}
+    try:
+        check(command['arguments'], schemas[action], action, allow_refs=False)
+    except ValueError:
+        return []
     validate_document({"commands": [command]})
     return [{"hypothetical": True, "when": "After a known failure: inspect before repair, preserving successful changes" if repair else "After fresh inspection confirms the requested destination is appropriate" if phase == "action" else "Initial read-only inspection",
              "step": {"status": "act", "reason": "Perform one focused step", "commands": [command]},

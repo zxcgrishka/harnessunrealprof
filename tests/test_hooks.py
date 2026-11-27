@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH
 from unreal_harness.hooks import Hooks, HookError
@@ -14,7 +15,11 @@ class HookTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name) / "project"
+        self.root.mkdir()
+        receipts = patch("unreal_harness.hooks._receipt_dir", return_value=Path(self.temp.name) / "receipts")
+        receipts.start()
+        self.addCleanup(receipts.stop)
         self.world = World(self.root)
 
     def entry(self, event, code, **kwargs):
@@ -59,6 +64,19 @@ class HookTests(unittest.TestCase):
         self.assertNotIn("/Game/Target", self.world.folders)
         allowed = TaskAgent(self.world, Planner([RESEARCH, CREATE, FINISH]), hooks=Hooks()).resume(resumed["task_id"])
         self.assertTrue(allowed["success"], allowed)
+
+    def test_resume_rejects_replaced_or_removed_hooks_before_execution(self):
+        result = self.run_agent([self.entry("before_action", 'print(\'{"allow": false}\')')])
+        path = Path(result["audit_path"])
+        state = load_task(self.root, result["task_id"])
+        for entries in ([self.entry("before_action", 'print(\'{"allow": true}\')')], []):
+            state["hooks"]["entries"] = entries
+            path.write_text(json.dumps(state), encoding="utf-8")
+            with patch.object(Hooks, "_execute") as execute:
+                resumed = TaskAgent(self.world, Planner([])).resume(result["task_id"])
+            execute.assert_not_called()
+            self.assertEqual(resumed["phase"], "hooks")
+            self.assertIn("--hooks", resumed["error"])
 
     def test_terminal_hooks_get_report_and_error_handler_failure_preserves_cause(self):
         entries = [self.entry("before_action", 'print(\'{"allow": false, "reason": "blocked"}\')', actions=["content.create_folder"]),

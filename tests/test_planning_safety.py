@@ -203,6 +203,57 @@ class PlanningSafetyTests(unittest.TestCase):
         self.assertFalse(uncovered)
         self.assertEqual(document["commands"][1]["arguments"]["object"], "/Game/A.A")
 
+    def test_actor_read_back_retains_creation_checks_after_transform(self):
+        plan = {"commands": [
+            {"id": "spawn", "action": "level.spawn_actor", "arguments": {
+                "asset": "/Game/Mesh.Mesh", "tags": ["Target"],
+                "transform": {"location": [1, 2, 3], "scale": [2, 2, 2]}}},
+            {"id": "move", "action": "level.set_actor_transform", "arguments": {
+                "actor_name": {"$ref": "spawn.data.actor_name"}, "transform": {"location": [4, 5, 6]}}},
+        ]}
+        executed = {"commands": [
+            {"id": "spawn", "success": True, "data": {"actor_name": "TargetMesh",
+                "source_asset_class": "/Script/Engine.StaticMesh", "source_asset": "/Game/Mesh.Mesh"}},
+            {"id": "move", "success": True, "data": {"name": "TargetMesh"}},
+        ]}
+        document, checks, uncovered = build_verification(plan, executed)
+        self.assertFalse(uncovered)
+        self.assertEqual(len(document["commands"]), 1)
+        actor = {"name": "TargetMesh", "location": [4, 5, 6], "scale": [2, 2, 2],
+                 "tags": ["Target"], "static_mesh": "/Game/Mesh.Mesh"}
+        result = {"commands": [{"id": "verify_0", "success": True, "data": {"actors": [actor]}}]}
+        self.assertFalse(evaluate_verification(result, checks))
+        for field, wrong in (("tags", []), ("static_mesh", "/Game/Other.Other")):
+            with self.subTest(field=field):
+                original = actor[field]
+                actor[field] = wrong
+                self.assertTrue(evaluate_verification(result, checks))
+                actor[field] = original
+
+    def test_actor_update_preserves_mesh_and_tags_until_explicitly_replaced(self):
+        plan = {"commands": [
+            {"id": "spawn", "action": "level.spawn_actor", "arguments": {
+                "asset": "/Game/Mesh.Mesh", "tags": ["Objective"], "transform": {"scale": [2, 2, 2]}}},
+            {"id": "update", "action": "level.spawn_actor", "arguments": {
+                "actor_name": "Target", "class": "/Script/Engine.StaticMeshActor",
+                "conflict_mode": "update", "transform": {"location": [4, 5, 6]}}},
+        ]}
+        executed = {"commands": [
+            {"id": "spawn", "success": True, "data": {"actor_name": "Target",
+                "source_asset_class": "/Script/Engine.StaticMesh"}},
+            {"id": "update", "success": True, "data": {"actor_name": "Target", "reused": True, "updated": True}},
+        ]}
+        for tags in (None, [], ["New"]):
+            if tags is not None:
+                plan["commands"][1]["arguments"]["tags"] = tags
+            probes, checks, uncovered = build_verification(plan, executed)
+            self.assertFalse(uncovered)
+            self.assertEqual(len(probes["commands"]), 1)
+            self.assertEqual(checks[0]["expected"], {
+                "actor_name": "Target", "static_mesh": "/Game/Mesh.Mesh",
+                "tags": ["Objective"] if tags is None else tags,
+                "transform": {"location": [4, 5, 6], "scale": [1, 1, 1], "rotation": [0, 0, 0]}})
+
     def test_missing_execution_identity_reports_unverified_changes(self):
         _, _, uncovered = build_verification(batch("material.create", {"folder": "/Game", "name": "M"}),
                                              {"commands": [{"id": "task", "success": True, "data": {}}]})

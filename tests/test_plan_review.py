@@ -33,6 +33,51 @@ class RecordingWorld:
 
 
 class PlanReviewTests(unittest.TestCase):
+    def test_viewport_review_preserves_approved_plan_and_frozen_criteria(self):
+        class CapturingWorld(RecordingWorld):
+            def submit(self, document, **kwargs):
+                result = super().submit(document, **kwargs)
+                for command, reply in zip(document['commands'], result['commands']):
+                    if command['action'] == 'system.capabilities':
+                        reply['data']['actions'].append('level.set_actor_transform')
+                    elif command['action'] == 'level.spawn_actor' and not document.get('dry_run'):
+                        result['viewport_capture'] = {'image_path': '/fixture/viewport.png'}
+                    elif command['action'] == 'level.set_actor_transform' and not document.get('dry_run'):
+                        for actor in self.actors:
+                            if actor['label'] == command['arguments']['actor_label']:
+                                actor.update(command['arguments']['transform'])
+                return result
+
+        world = CapturingWorld()
+        planner = Mock(spec=['next_step', 'prepare_bounded_plan', 'review_bounded_plan',
+                             'review_viewport_capture'])
+        planner.next_step.return_value = {'status': 'act', 'reason': 'Discover mesh', 'commands': [
+            {'id': 'find', 'action': 'asset.search', 'arguments': {'query': 'Bridge'}}]}
+        approved = [{'id': 'place', 'action': 'level.spawn_actor', 'arguments': {
+            'asset': '/Game/Props/SM_Bridge.SM_Bridge', 'actor_label': 'Bridge'}}]
+        planner.prepare_bounded_plan.return_value = approved
+        planner.review_bounded_plan.return_value = {'verdict': 'matches', 'reason': 'Matching mesh'}
+        review = {'verdict': 'needs_adjustment', 'reason': 'Suggested visual changes', 'adjustments': [
+            {'actor_label': 'Bridge', 'location': [999, 0, 0]},
+            {'actor_label': 'UnrelatedActor', 'scale': [10, 10, 10]}]}
+        planner.review_viewport_capture.return_value = review
+
+        agent = TaskAgent(world, planner)
+        result = agent.run('Place a bridge')
+
+        self.assertTrue(result['success'], result)
+        self.assertFalse(any(c['action'] == 'level.set_actor_transform'
+                             for document in world.documents for c in document['commands']))
+        frozen = next(event['preparation']['criteria'] for event in agent.events
+                      if event['kind'] == 'task_preparation')
+        self.assertEqual(result['criteria'], frozen)
+        self.assertEqual(result['criteria'][0]['value']['location'], [0, 0, 0])
+        evidence = [event for event in agent.events if event['kind'] == 'viewport_vlm_review']
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]['review'], review)
+        planner.review_viewport_capture.assert_called_once_with(
+            'Place a bridge', {'image_path': '/fixture/viewport.png'}, approved)
+
     def test_incomplete_or_uncertain_plan_stops_before_even_mutation_preflight(self):
         for verdict in ('incomplete', 'uncertain'):
             with self.subTest(verdict=verdict):

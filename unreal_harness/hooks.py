@@ -1,6 +1,7 @@
 """Explicitly configured local lifecycle hooks; argv execution without a shell."""
 import copy
 import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -17,10 +18,39 @@ class HookError(RuntimeError):
     pass
 
 
+def _receipt_dir():
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    return Path(base) / "UnrealHarness" / "hook-receipts"
+
+
+def _receipt(project, task_id):
+    root = Path(project).resolve()
+    directory = _receipt_dir().resolve()
+    if directory.is_relative_to(root):
+        raise HookError("Hook receipts must be outside the Unreal project")
+    key = hashlib.sha256(json.dumps([str(root), task_id]).encode()).hexdigest()
+    return directory / key
+
+
+def _digest(settings):
+    return hashlib.sha256(json.dumps(settings, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def verify_saved_hooks(project, task_id, settings):
+    """Project files alone cannot authorize launching local processes."""
+    path = _receipt(project, task_id)
+    if path.is_file():
+        if path.read_text(encoding="ascii") == _digest(settings):
+            return
+    elif settings is None or (isinstance(settings, dict) and settings.get("entries") == []):
+        return
+    raise HookError("Saved hooks do not match a local approval. Pass --hooks with a trusted configuration.")
+
+
 class Hooks:
     def __init__(self, entries=(), *, cwd=None):
         self.entries = copy.deepcopy(list(entries))
-        self.cwd = Path(cwd).resolve() if cwd else None
+        self.cwd = Path(cwd).resolve() if cwd else (Path.cwd() if self.entries else None)
         names = set()
         for entry in self.entries:
             if not isinstance(entry, dict) or set(entry) - {"event", "name", "command", "timeout", "actions", "mutating_only"}:
@@ -51,6 +81,16 @@ class Hooks:
         if not isinstance(config, dict) or set(config) != {"version", "hooks"} or type(config["version"]) is not int or config["version"] != 1 or not isinstance(config["hooks"], list):
             raise ValueError("Hook config must contain version: 1 and hooks: []")
         return cls(config["hooks"], cwd=path.parent)
+
+    def settings(self):
+        return {"entries": self.entries, "cwd": str(self.cwd) if self.cwd else None}
+
+    def remember(self, project, task_id):
+        if self.entries:
+            path = _receipt(project, task_id)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with path.open("x", encoding="ascii") as receipt:
+                receipt.write(_digest(self.settings()))
 
     def emit(self, event, payload, *, record, remaining=None, best_effort=False):
         errors = []
