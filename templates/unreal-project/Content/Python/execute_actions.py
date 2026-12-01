@@ -2,6 +2,7 @@ import json
 import math
 import os
 import re
+import time
 import traceback
 import types
 import uuid
@@ -198,7 +199,16 @@ def save_json_file(path, data):
     temporary_path = path + ".tmp"
     with open(temporary_path, "w", encoding="utf-8") as file:
         json.dump(data, file, ensure_ascii=False, indent=2)
-    os.replace(temporary_path, path)
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            os.replace(temporary_path, path)
+            return
+        except PermissionError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.025, remaining))
 
 
 conflict_mode = _CONTRACT["conflict_mode"]
@@ -1511,7 +1521,7 @@ def set_class_property(blueprint, operation):
     require(generated_class is not None, "Blueprint does not have a generated class")
     property_name = operation["property"]
     unreal.get_default_object(generated_class).set_editor_property(
-        property_name, operation["value"]
+        property_name, decode_property_value(operation["value"])
     )
     return {"operation": "set_class_property", "property": property_name}
 
@@ -1586,6 +1596,7 @@ def execute_spawn_actor(arguments):
     scale = make_vector(transform.get("scale"), [1.0, 1.0, 1.0])
     actor_label = arguments.get("actor_label")
     actor_name = arguments.get("actor_name")
+    tags = arguments.get("tags")
     mode = arguments.get("conflict_mode")
     if mode is not None and (actor_label or actor_name):
         mode = conflict_mode(arguments)
@@ -1599,6 +1610,9 @@ def execute_spawn_actor(arguments):
         if matches:
             require(mode != "fail", "Actor already exists: " + str(actor_name or actor_label), "conflict")
             actor = matches[0]
+            require((not actor_name or actor.get_name() == actor_name)
+                    and (not actor_label or actor.get_actor_label() == actor_label),
+                    "Existing actor does not match all supplied identity fields", "conflict")
             if source_asset is not None:
                 actual_mesh = actor_record(actor).get('static_mesh')
                 require(actual_mesh and asset_package_path(actual_mesh) == asset_package_path(source_path),
@@ -1606,9 +1620,14 @@ def execute_spawn_actor(arguments):
             else:
                 require(actor.get_class().get_path_name() == class_path, "Existing actor class does not match: " + class_path, "type_mismatch")
             if mode == "update":
+                mark_changed(actor)
                 actor.set_actor_location_and_rotation(location, rotation, False, False)
                 actor.set_actor_scale3d(scale)
-                mark_changed(actor)
+                if tags is not None:
+                    actor.set_editor_property("tags", tags)
+            elif tags is not None:
+                require({str(tag).casefold() for tag in actor.tags} == {tag.casefold() for tag in tags},
+                        "Existing actor tags differ from the requested tags", "conflict")
             return {
                 "actor_name": actor.get_name(),
                 "actor_label": actor.get_actor_label(),
@@ -1627,6 +1646,8 @@ def execute_spawn_actor(arguments):
     actor.set_actor_label(
         arguments.get("actor_label", arguments.get("actor_name", actor.get_name()))
     )
+    if tags is not None:
+        actor.set_editor_property("tags", tags)
     mark_changed(actor)
     return {
         "actor_name": actor.get_name(),
@@ -1747,6 +1768,7 @@ def actor_record(actor):
         "rotation": rotator_values(actor.get_actor_rotation()),
         "scale": vector_values(actor.get_actor_scale3d()),
         "hidden": bool(actor.is_hidden_ed()),
+        "tags": [str(tag) for tag in getattr(actor, "tags", ())],
     }
     if hasattr(actor, 'get_actor_bounds'):
         origin, extent = actor.get_actor_bounds(False)
@@ -1794,6 +1816,8 @@ def execute_inspect_level(arguments):
         actors = [actor for actor in actors if actor.get_path_name() == arguments["actor_path"]]
     if "actor_label" in arguments:
         actors = [actor for actor in actors if actor.get_actor_label() == arguments["actor_label"]]
+    if "tag" in arguments:
+        actors = [actor for actor in actors if actor.actor_has_tag(arguments["tag"])]
     query = str(arguments.get("query", "")).lower().strip()
     class_path = arguments.get("class")
     selected_only = bool(arguments.get("selected_only", False))
@@ -1825,7 +1849,7 @@ def find_level_actor(arguments):
     actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors()
     matches = [
         actor for actor in actors
-        if (name and actor.get_name() == name) or (label and actor.get_actor_label() == label)
+        if (not name or actor.get_name() == name) and (not label or actor.get_actor_label() == label)
     ]
     require(matches, "Actor not found: " + str(name or label))
     require(len(matches) == 1, "Actor reference is ambiguous: " + str(name or label))
@@ -1838,9 +1862,9 @@ def execute_set_actor_transform(arguments):
     location = make_vector(transform.get("location"), vector_values(actor.get_actor_location()))
     rotation = make_rotator(transform.get("rotation", rotator_values(actor.get_actor_rotation())))
     scale = make_vector(transform.get("scale"), vector_values(actor.get_actor_scale3d()))
+    mark_changed(actor)
     actor.set_actor_location_and_rotation(location, rotation, False, False)
     actor.set_actor_scale3d(scale)
-    mark_changed(actor)
     return actor_record(actor)
 
 
@@ -1859,9 +1883,248 @@ def execute_delete_actor(arguments):
 def execute_set_actor_property(arguments):
     actor = find_level_actor(arguments)
     property_name = validate_name(arguments["property"])
-    actor.set_editor_property(property_name, arguments["value"])
     mark_changed(actor)
+    actor.set_editor_property(property_name, arguments["value"])
     return {"actor": actor.get_path_name(), "property": property_name}
+
+
+def inspect_world_mode(world, settings):
+    mode = settings.get_editor_property("default_game_mode")
+    pawn = unreal.get_default_object(mode).get_editor_property("default_pawn_class") if mode else None
+    return {"world": object_path(world), "game_mode": object_path(mode), "default_pawn": object_path(pawn)}
+
+
+def execute_inspect_level_gameplay(arguments):
+    editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+    world = editor.get_editor_world()
+    require(world is not None, "No editor world is loaded", "world_unavailable")
+    return inspect_world_mode(world, world.get_world_settings())
+
+
+def execute_set_game_mode(arguments):
+    editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+    require(editor.get_game_world() is None, "Stop Play before changing the level GameMode", "play_active")
+    world = editor.get_editor_world()
+    require(world is not None and object_path(world) == arguments["world"],
+            "The inspected editor world is no longer current", "world_conflict")
+    settings = world.get_world_settings()
+    current = object_path(settings.get_editor_property("default_game_mode"))
+    requested = arguments["game_mode"]
+    if current == requested:
+        return inspect_world_mode(world, settings)
+    require(current == arguments["expected_mode"], "GameMode changed since inspection", "game_mode_conflict")
+    mode = load_unreal_class(requested) if requested is not None else None
+    if mode is not None:
+        require(unreal.MathLibrary.class_is_child_of(mode, unreal.GameModeBase.static_class()),
+                "Requested class must derive from GameModeBase", "invalid_game_mode")
+    mark_changed(settings)
+    settings.set_editor_property("default_game_mode", mode)
+    return inspect_world_mode(world, settings)
+
+
+def execute_inspect_play_gameplay(arguments):
+    editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+    world = editor.get_game_world()
+    require(world is not None, "No active Play world", "play_inactive")
+    statics = unreal.GameplayStatics
+    mode = statics.get_game_mode(world)
+    controller = statics.get_player_controller(world, 0)
+    pawn = statics.get_player_pawn(world, 0)
+    return {"world": object_path(world), "game_mode": object_path(mode.get_class()) if mode else None,
+            "controller": object_path(controller.get_class()) if controller else None,
+            "pawn": object_path(pawn.get_class()) if pawn else None}
+
+
+DEFERRED_PLAY = []
+
+
+def editor_world_path(play_world_path):
+    folder, separator, name = play_world_path.rpartition("/")
+    return folder + separator + re.sub(r"^UEDPIE_\d+_", "", name)
+
+
+def find_play_actor(world, selector):
+    if "tag" in selector:
+        tag = selector["tag"]
+        matches = unreal.GameplayStatics.get_all_actors_with_tag(world, tag)
+        require(len(matches) == 1, "Expected one Play actor with tag " + tag, "actor_not_unique")
+        return matches[0]
+
+    path = selector["actor_path"]
+    play_path = object_path(world)
+    source = editor_world_path(play_path)
+    if not path.startswith(source + ":"):
+        # Loaded sublevels have their own package. Restrict lookup to this PIE world.
+        matches = [actor for actor in unreal.GameplayStatics.get_all_actors_of_class(world, unreal.Actor)
+                   if editor_world_path(object_path(actor)) == path]
+        require(matches, "Actor path is outside the tested editor world: " + path, "world_conflict")
+        require(len(matches) == 1, "Ambiguous Play actor path: " + path, "actor_not_unique")
+        return matches[0]
+    actor = unreal.find_object(None, play_path + path[len(source):])
+    require(isinstance(actor, unreal.Actor), "No Play actor for editor path " + path, "play_target_unavailable")
+    return actor
+
+
+def observe_play_step(world, step, previous):
+    statics = unreal.GameplayStatics
+    pawn = statics.get_player_pawn(world, 0)
+    kind = step["kind"]
+    if kind == "move_pawn":
+        require(pawn is not None, "Local player no longer possesses a Pawn", "pawn_unavailable")
+        location = unreal.Vector(*step["location"])
+        require(pawn.teleport(location, pawn.get_actor_rotation()), "Unreal could not move the Pawn", "move_failed")
+        return {"kind": kind, "location": vector_values(pawn.get_actor_location()), "passed": True}
+
+    if kind == "input_action":
+        require(pawn is not None, "Local player no longer possesses a Pawn", "pawn_unavailable")
+        subsystem_type = getattr(unreal, "EnhancedInputLocalPlayerSubsystem", None)
+        require(subsystem_type is not None, "Enhanced Input is unavailable", "input_unavailable")
+        controller = statics.get_player_controller(world, 0)
+        library = unreal.get_default_object(load_unreal_class("/Script/Engine.SubsystemBlueprintLibrary"))
+        subsystem = library.call_method("GetLocalPlayerSubSystemFromPlayerController",
+                                        args=(controller, subsystem_type.static_class()))
+        require(subsystem is not None, "The local player has no Enhanced Input subsystem", "input_unavailable")
+        action = unreal.load_asset(validate_read_asset_path(step["asset"]))
+        require(isinstance(action, unreal.InputAction), "Expected an existing Enhanced Input Action asset", "invalid_input_action")
+        origin = vector_values(pawn.get_actor_location())
+        subsystem.inject_input_vector_for_action(action, unreal.Vector(*step["value"]), [], [])
+        return {"kind": kind, "asset": object_path(action), "value": step["value"],
+                "pawn": object_path(pawn), "origin": origin, "passed": True}
+
+    if kind == "assert_pawn_displacement":
+        baseline = next((item for item in reversed(previous) if item["kind"] in {"input_action", "move_pawn"}), None)
+        require(baseline is not None and baseline["kind"] == "input_action",
+                "Displacement requires a preceding input_action without an intervening move_pawn", "missing_input_baseline")
+        require(pawn is not None and object_path(pawn) == baseline["pawn"],
+                "The local player's Pawn changed after input", "pawn_changed")
+        position = vector_values(pawn.get_actor_location())
+        dx, dy, dz = [current - start for current, start in zip(position, baseline["origin"])]
+        axis = step["axis"]
+        actual = {"horizontal": math.hypot(dx, dy), "z": dz, "distance": math.hypot(dx, dy, dz)}[axis]
+        return {"kind": kind, "axis": axis, "minimum": step["minimum"], "actual": actual,
+                "passed": actual >= step["minimum"]}
+
+    selector = step["target"] if kind != "assert_overlap" else {
+        key: step[key] for key in ("tag", "actor_path") if key in step}
+    if isinstance(selector, dict):
+        target = find_play_actor(world, selector)
+    else:
+        target = pawn if selector == "pawn" else statics.get_game_mode(world)
+        require(target is not None, "Play target is unavailable: " + selector, "play_target_unavailable")
+
+    if kind == "assert_overlap":
+        require(pawn is not None, "Local player no longer possesses a Pawn", "pawn_unavailable")
+        actual = target.is_overlapping_actor(pawn)
+    else:
+        actual = target.get_editor_property(step["property"])
+        require(actual is None or type(actual) in (bool, int, float, str),
+                "Play assertions require a scalar property", "unsupported_play_property")
+        require(not isinstance(actual, float) or math.isfinite(actual),
+                "Play property is not a finite number", "unsupported_play_property")
+    if kind in {"capture_property", "assert_property_delta"}:
+        require(type(actual) in (int, float), "Play property deltas require a number", "unsupported_play_property")
+        identity = {"target": object_path(target), "property": step["property"]}
+        if kind == "capture_property":
+            return {"kind": kind, **identity, "actual": actual, "passed": True}
+        baseline = next((item for item in reversed(previous) if item["kind"] == "capture_property"
+                         and all(item[key] == value for key, value in identity.items())), None)
+        require(baseline is not None, "Capture the same actor and property before comparing its change",
+                "missing_property_baseline")
+        delta = actual - baseline["actual"]
+        require(not isinstance(delta, float) or math.isfinite(delta),
+                "Play property delta is not a finite number", "unsupported_play_property")
+        expected = step["value"]
+        operator = step["operator"]
+        return {"kind": kind, **identity, "before": baseline["actual"], "after": actual, "actual": delta,
+                "expected": expected, "operator": operator,
+                "passed": delta >= expected if operator == "gte" else delta <= expected}
+    expected = step["equals"]
+    passed = actual == expected and isinstance(actual, bool) == isinstance(expected, bool)
+    return {"kind": kind, "target": object_path(target), "expected": expected, "actual": actual, "passed": passed}
+
+
+def verify_startup(command, result):
+    args = command["arguments"]
+    editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+    level = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    require(not level.is_in_play_in_editor() and editor.get_game_world() is None,
+            "Stop the current Play session before testing", "play_active")
+    require(object_path(editor.get_editor_world()) == args["world"],
+            "The requested world is not current", "world_conflict")
+    deadline = time.monotonic() + 15
+    observed = {}
+    error = None
+    stopping = False
+    steps = args.get("steps", [])
+    step_results = []
+    step_deadline = None
+
+    def finish():
+        unreal.unregister_slate_post_tick_callback(handle)
+        DEFERRED_PLAY.clear()
+        entry = {"id": command["id"], "action": command["action"], "success": error is None,
+                 "data": observed, "changed_objects": []}
+        if error is not None:
+            entry.update(error=str(error), error_code=getattr(error, "code", "execution_failed"))
+            result["success"] = False
+            result["errors"].append(error_record(error, command["id"]))
+        result["commands"].append(entry)
+        write_result(result)
+
+    def tick(delta):
+        nonlocal deadline, observed, error, stopping, step_deadline
+        if stopping:
+            if not level.is_in_play_in_editor() and editor.get_game_world() is None:
+                finish()
+            elif time.monotonic() >= deadline:
+                error = HarnessError("play_stop_timeout", "Unreal did not stop the test Play session")
+                finish()
+            return
+        try:
+            world = editor.get_game_world()
+            if step_deadline is not None:
+                require(object_path(world) == observed["world"], "The Play world ended or changed", "play_world_changed")
+                index = len(step_results)
+                observation = observe_play_step(world, steps[index], step_results)
+                if observation["passed"] or time.monotonic() >= step_deadline:
+                    step_results.append({"index": index, **observation})
+                    require(observation["passed"], f"Play step {index + 1} did not match its expected value",
+                            "play_assertion_failed")
+                    stopping = len(step_results) == len(steps)
+                    step_deadline = time.monotonic() + 2
+            elif world is not None:
+                observed = execute_inspect_play_gameplay({})
+                if observed["pawn"] is not None:
+                    actual_world = editor_world_path(observed["world"])
+                    require(actual_world == args["world"] and all(observed[k] == args[k] for k in ("game_mode", "pawn")),
+                            "Play started with a different world, GameMode or Pawn", "startup_mismatch")
+                    if steps:
+                        observed["steps"] = step_results
+                        step_deadline = time.monotonic() + 2
+                    else:
+                        stopping = True
+                elif time.monotonic() >= deadline:
+                    raise HarnessError("play_start_timeout", "No local player possessed a Pawn before the deadline")
+            elif time.monotonic() >= deadline:
+                raise HarnessError("play_start_timeout", "Unreal did not start the test Play session")
+        except Exception as exc:
+            error = exc
+            stopping = True
+        if stopping:
+            deadline = time.monotonic() + 5
+            try:
+                level.editor_request_end_play()
+            except Exception as exc:
+                error = HarnessError("play_stop_failed", str(exc))
+                finish()
+
+    handle = unreal.register_slate_post_tick_callback(tick)
+    try:
+        level.editor_request_begin_play()
+    except Exception:
+        unreal.unregister_slate_post_tick_callback(handle)
+        raise
+    DEFERRED_PLAY.append(handle)
 
 
 def execute_save_project(arguments):
@@ -1920,6 +2183,7 @@ def execute_system_capabilities(arguments):
         "graph_bridge_available": bridge is not None,
         "actions": sorted(ACTION_HANDLERS),
         "contract_version": _CONTRACT["CONTRACT_VERSION"],
+        "contract_fingerprint": _CONTRACT["CONTRACT_FINGERPRINT"],
     }
     if bridge is not None:
         data["graph_bridge"] = parse_graph_result(bridge.get_capabilities())
@@ -1931,6 +2195,7 @@ def execute_describe_actions(arguments):
         "harness_version": HARNESS_VERSION,
         "actions": _CONTRACT["describe_contract"](),
         "contract_version": _CONTRACT["CONTRACT_VERSION"],
+        "contract_fingerprint": _CONTRACT["CONTRACT_FINGERPRINT"],
         "document_options": {
             "dry_run": "Validate and return the expanded execution plan without running commands",
             "recipes": "Expand declarative $repeat, $mirror, and $grid patterns before validation",
@@ -2125,6 +2390,10 @@ ACTION_HANDLERS = {
     "blueprint.graph.remove_node": execute_graph_remove_node,
     "blueprint.graph.disconnect": execute_graph_disconnect,
     "level.inspect": execute_inspect_level,
+    "gameplay.inspect_level": execute_inspect_level_gameplay,
+    "gameplay.set_mode": execute_set_game_mode,
+    "gameplay.inspect_play": execute_inspect_play_gameplay,
+    "gameplay.verify_startup": verify_startup,
     "level.spawn_actor": execute_spawn_actor,
     "level.create_primitive": execute_create_primitive,
     "level.set_actor_transform": execute_set_actor_transform,
@@ -2312,6 +2581,9 @@ def main():
         document, recipe_summaries = expand_document_recipes(document)
         result["recipes"] = recipe_summaries
         commands = validate_document(document)
+        if len(commands) == 1 and commands[0]["action"] == "gameplay.verify_startup" and not document.get("dry_run"):
+            verify_startup(commands[0], result)
+            return
         if document.get("dry_run", False):
             result["dry_run"] = True
             result["plan"] = [
@@ -2388,6 +2660,10 @@ def main():
         result["errors"].append(error_record(error, None, True))
         log_error(str(error))
 
+    write_result(result)
+
+
+def write_result(result):
     if result["success"] and not result.get("dry_run"):
         capture = frame_and_capture_scene(result["commands"], result["run_id"])
         if capture is not None:

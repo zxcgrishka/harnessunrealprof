@@ -104,7 +104,7 @@ def criteria_errors(criteria, available, task, observations=(), known_classes=()
                     raise ValueError("Actor array order does not bind a target. Use path='actors', operator='contains', value={'label':'ExactLabel', ...requested properties...} so identity and state match the SAME actor.")
                 if criterion['path'] == 'actors' and criterion['operator'] == 'contains' and isinstance(criterion.get('value'), dict):
                     value = criterion['value']
-                    if set(value) & {'location', 'rotation', 'scale', 'static_mesh', 'primitive', 'bounds', 'hidden'} and not any(isinstance(value.get(k), str) and value[k] for k in ('label', 'name', 'path')):
+                    if set(value) & {'location', 'rotation', 'scale', 'static_mesh', 'primitive', 'bounds', 'hidden', 'tags'} and not any(isinstance(value.get(k), str) and value[k] for k in ('label', 'name', 'path')):
                         raise ValueError('Actor state check requires label, name or path in the same contains predicate; a transform alone can match an unrelated actor.')
                 if criterion["command"]["arguments"].get("selected_only") and not selection_requested(task):
                     raise ValueError("selected_only=true narrows the task to editor selection without user request. Use false or omit selected_only for the whole level")
@@ -124,19 +124,21 @@ def criteria_errors(criteria, available, task, observations=(), known_classes=()
     from .fast_path import coverage_errors
     if not issues:
         issues.extend(comparison_conflicts(criteria))
-    issues.extend({'id': 'coverage', 'error': error} for error in coverage_errors(task, criteria))
+    issues.extend({'id': 'coverage', 'error': error} for error in coverage_errors(task, criteria, observations))
     return issues[:8]
 
 
 def step_schema(command, memory=False):
     variants = []
-    for status in ("act", "finish", "unsupported", "help", *(("recall",) if memory else ())):
+    for status in ("act", "finish", "unsupported", "help", "clarify", *(("recall",) if memory else ())):
         properties = {"status": {"const": status}, "reason": {"type": "string"},
                       "commands": {"type": "array", "maxItems": 20 if status == "act" else 0,
                                    "items": command if status == "act" else {}}}
         required = ["status", "reason", "commands"]
         if status == "act":
             properties["commands"]["minItems"] = 1
+        elif status == "clarify":
+            properties["reason"].update(minLength=1, maxLength=500)
         elif status == "help":
             properties["help_query"] = {"type": "string", "minLength": 1, "maxLength": 200}
             required.append("help_query")
@@ -154,7 +156,7 @@ def adapt_step(step, *, phase, criteria, catalog, memory=False, record=None):
     status = step.get("status")
     if not isinstance(status, str):
         return step
-    if status in {"help", "finish", "unsupported", "recall"} and step.get("commands") != []:
+    if status in {"help", "finish", "unsupported", "recall", "clarify"} and step.get("commands") != []:
         payload = step.get("commands")
         quarantined = payload if isinstance(payload, list) else [payload] if payload is not None else []
         step["commands"] = []
@@ -184,6 +186,8 @@ def validate_step(step, schema, *, task, phase, available):
     if step.get("status") == "act" and step.get("commands") == []:
         raise ValueError("An action step must not be empty")
     check(step, variant, "step", allow_refs=False)
+    if step["status"] == "clarify" and not step["reason"].strip():
+        raise ValueError("Clarification requires a question")
     if step["status"] == "help" and not step["help_query"].strip():
         raise ValueError("help requires help_query")
     if step["status"] == "recall" and not step["memory_query"].strip():

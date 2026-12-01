@@ -2356,6 +2356,743 @@
       }
     },
     {
+      "name": "gameplay.inspect_level",
+      "mutates": false,
+      "mutating": false,
+      "description": "Read the editor world's GameMode override and its configured default Pawn class. A null override inherits project settings.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "gameplay_inspect_level",
+        "action": "gameplay.inspect_level",
+        "arguments": {}
+      },
+      "workflow": "gameplay",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "world": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "game_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "default_pawn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Read the editor world's GameMode override and its configured default Pawn class. A null override inherits project settings.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "gameplay.inspect_play",
+      "mutates": false,
+      "mutating": false,
+      "description": "Read the actual GameMode, local player controller and possessed Pawn in the active Play world. Requires an active Play session. Use exact class predicates to verify startup.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "gameplay_inspect_play",
+        "action": "gameplay.inspect_play",
+        "arguments": {}
+      },
+      "workflow": "gameplay",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "world": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "game_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "controller": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pawn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Read the actual GameMode, local player controller and possessed Pawn in the active Play world. Requires an active Play session. Use exact class predicates to verify startup.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "gameplay.set_mode",
+      "mutates": true,
+      "mutating": true,
+      "description": "Set or clear the current level GameMode override. Use world and expected_mode from gameplay.inspect_level. Supply a GameModeBase class path, not a Blueprint asset path. Save only the level after verification.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "world": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "expected_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "game_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "world",
+          "expected_mode",
+          "game_mode"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "gameplay_set_mode",
+        "action": "gameplay.set_mode",
+        "arguments": {
+          "world": "/Game/Maps/Arena.Arena",
+          "expected_mode": null,
+          "game_mode": "/Game/Modes/BP_Mode.BP_Mode_C"
+        }
+      },
+      "workflow": "gameplay",
+      "discovery": [
+        "gameplay.inspect_level",
+        "asset.search"
+      ],
+      "verification_actions": [
+        "gameplay.inspect_level",
+        "gameplay.verify_startup"
+      ],
+      "discovery_probes": [
+        {
+          "action": "gameplay.inspect_level",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Set or clear the current level GameMode override. Use world and expected_mode from gameplay.inspect_level. Supply a GameModeBase class path, not a Blueprint asset path. Save only the level after verification.",
+        "required_arguments": [
+          "world",
+          "expected_mode",
+          "game_mode"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "gameplay.verify_startup",
+      "mutates": true,
+      "mutating": true,
+      "description": "Run a temporary single-player Play session. Assert the actual GameMode and Pawn classes, then optionally run up to eight ordered steps: move the Pawn, inject an Enhanced Input action, or check displacement, overlap or properties. Submit by itself, with Play stopped.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "world": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "game_mode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "pawn": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "move_pawn"
+                    },
+                    "location": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "location"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "input_action"
+                    },
+                    "asset": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/(?:Game|Engine)(?:/|$)"
+                    },
+                    "value": {
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "asset",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "assert_pawn_displacement"
+                    },
+                    "axis": {
+                      "enum": [
+                        "horizontal",
+                        "z",
+                        "distance"
+                      ]
+                    },
+                    "minimum": {
+                      "type": "number",
+                      "minimum": 0.001
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "axis",
+                    "minimum"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "assert_overlap"
+                    },
+                    "tag": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "actor_path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/"
+                    },
+                    "equals": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "equals"
+                  ],
+                  "additionalProperties": false,
+                  "oneOf": [
+                    {
+                      "required": [
+                        "tag"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "actor_path"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "assert_property"
+                    },
+                    "target": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "game_mode",
+                            "pawn"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "actor_path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^/"
+                            }
+                          },
+                          "required": [
+                            "actor_path"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "property": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "equals": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target",
+                    "property",
+                    "equals"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "capture_property"
+                    },
+                    "target": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "game_mode",
+                            "pawn"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "actor_path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^/"
+                            }
+                          },
+                          "required": [
+                            "actor_path"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "property": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target",
+                    "property"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "assert_property_delta"
+                    },
+                    "target": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "game_mode",
+                            "pawn"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "actor_path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^/"
+                            }
+                          },
+                          "required": [
+                            "actor_path"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "property": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "operator": {
+                      "enum": [
+                        "gte",
+                        "lte"
+                      ]
+                    },
+                    "value": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target",
+                    "property",
+                    "operator",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 8
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "world",
+          "game_mode",
+          "pawn"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "gameplay_verify_startup",
+        "action": "gameplay.verify_startup",
+        "arguments": {
+          "world": "/Game/Examples/Example.Example",
+          "game_mode": "/Game/Examples/Example.Example",
+          "pawn": "/Game/Examples/Example.Example"
+        }
+      },
+      "workflow": "gameplay",
+      "discovery": [
+        "gameplay.inspect_level",
+        "level.inspect",
+        "asset.search"
+      ],
+      "verification_actions": [
+        "gameplay.verify_startup"
+      ],
+      "discovery_probes": [
+        {
+          "action": "gameplay.inspect_level",
+          "arguments": {}
+        },
+        {
+          "action": "level.inspect",
+          "arguments": {
+            "limit": 16
+          }
+        },
+        {
+          "action": "asset.search",
+          "arguments": {
+            "path": "/Game",
+            "class": "InputAction",
+            "limit": 16
+          }
+        }
+      ],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "world": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "game_mode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "controller": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "pawn": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "minItems": 1,
+            "maxItems": 8
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Run a temporary single-player Play session. Assert the actual GameMode and Pawn classes, then optionally run up to eight ordered steps: move the Pawn, inject an Enhanced Input action, or check displacement, overlap or properties. Submit by itself, with Play stopped.",
+        "required_arguments": [
+          "world",
+          "game_mode",
+          "pawn"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
       "name": "graph.describe",
       "mutates": false,
       "mutating": false,
@@ -2777,7 +3514,7 @@
       "name": "level.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "Read current-level actors, including name, label, class, path, location, rotation and scale. Filters are top-level arguments.",
+      "description": "Read current-level actors, including name, label, class, path, transform and tags. Filter by tag to find targets for Play assertions.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2798,6 +3535,10 @@
             "pattern": "^/"
           },
           "actor_label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tag": {
             "type": "string",
             "minLength": 1
           },
@@ -2904,6 +3645,15 @@
                 "hidden": {
                   "type": "boolean"
                 },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0,
+                  "maxItems": 2000
+                },
                 "static_mesh": {
                   "type": "string",
                   "minLength": 1,
@@ -2951,7 +3701,7 @@
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Read current-level actors, including name, label, class, path, location, rotation and scale. Filters are top-level arguments.",
+        "purpose": "Read current-level actors, including name, label, class, path, transform and tags. Filter by tag to find targets for Play assertions.",
         "required_arguments": [],
         "access": "read",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
@@ -3187,7 +3937,7 @@
       "name": "level.spawn_actor",
       "mutates": true,
       "mutating": true,
-      "description": "Place an actor in the current world: supply exactly one of class (native/Blueprint class) or asset (existing placeable mesh/Blueprint/etc). This places scene content, not a Content Browser asset. Inspect level, source and label conflicts first.",
+      "description": "Place an actor in the current world from a class or placeable asset. Set tags to give it stable selectors for inspection and Play assertions. Inspect the level, source and label conflicts first.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -3243,6 +3993,15 @@
             },
             "required": [],
             "additionalProperties": false
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 0,
+            "maxItems": 32
           },
           "conflict_mode": {
             "type": "string",
@@ -3314,7 +4073,7 @@
       ],
       "result_schema": {},
       "usage": {
-        "purpose": "Place an actor in the current world: supply exactly one of class (native/Blueprint class) or asset (existing placeable mesh/Blueprint/etc). This places scene content, not a Content Browser asset. Inspect level, source and label conflicts first.",
+        "purpose": "Place an actor in the current world from a class or placeable asset. Set tags to give it stable selectors for inspection and Play assertions. Inspect the level, source and label conflicts first.",
         "required_arguments": [],
         "access": "write",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",

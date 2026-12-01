@@ -12,6 +12,40 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WatcherTests(unittest.TestCase):
+    def test_live_cli_batches_run_once_without_manual_write_delay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copy2(ROOT / "templates/unreal-project/Content/Python/init_unreal.py", root / "init_unreal.py")
+            actions = root / "actions.json"
+            actions.write_text("{}")
+            pending = root / "harness.pending.json"
+            fake = types.SimpleNamespace(log=lambda _: None, log_error=self.fail,
+                                         register_slate_post_tick_callback=lambda callback: callback)
+            with patch.dict(sys.modules, {"unreal": fake}), patch("time.monotonic", return_value=0) as clock:
+                tick = runpy.run_path(str(root / "init_unreal.py"))["watcher_tick"]
+                calls = []
+                tick.__globals__["execute_actions"] = lambda: calls.append(json.loads(actions.read_text())["run_id"])
+                pending.write_text('{"run_id":"cli","commands":[]}')
+                actions.write_text('{"run_id":"cli","commands":[{}]}')
+                tick(0.2)
+                clock.return_value = 2
+                tick(0.2)
+                self.assertEqual(calls, [])
+                actions.write_text(pending.read_text())
+                tick(0.2)
+                tick(0.2)
+                self.assertEqual(calls, ["cli"])
+                (root / "result.json").write_text('{"run_id":"cli","success":true}')
+                actions.write_text(pending.read_text() + "\n")
+                tick(0.2)
+                pending.unlink()
+                actions.write_text('{"run_id":"manual","commands":[]}')
+                tick(0.2)
+                self.assertEqual(calls, ["cli"])
+                clock.return_value = 4
+                tick(0.2)
+                self.assertEqual(calls, ["cli", "manual"])
+
     def run_startup(self, action, *, acknowledged=False, mismatch=False, initially_missing=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

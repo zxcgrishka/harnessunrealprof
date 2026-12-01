@@ -12,10 +12,6 @@
     {
       "Name": "EditorScriptingUtilities",
       "Enabled": true
-    },
-    {
-      "Name": "UnrealCodexGraph",
-      "Enabled": true
     }
   ]
 }

@@ -1,6 +1,7 @@
 import json
 import ast
 import os
+import re
 import runpy
 import shutil
 import sys
@@ -8,6 +9,9 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from unreal_harness.action_contract import CONTRACT_FINGERPRINT
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +20,178 @@ ACTION_FIXTURE = ROOT / "tests/fixtures/actions-v0.1.json"
 
 
 class ExecutorContractTests(unittest.TestCase):
+    def test_play_sublevel_lookup_requires_unique_exact_path_in_current_world(self):
+        names = {"object_path", "editor_world_path", "find_play_actor", "require", "HarnessError"}
+        nodes = [node for node in ast.parse(EXECUTOR.read_text(encoding="utf-8")).body
+                 if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in names]
+        world = types.SimpleNamespace(get_path_name=lambda: "/Game/UEDPIE_0_Main.Main")
+        actor = types.SimpleNamespace(get_path_name=lambda: "/Game/UEDPIE_0_Sub.Sub:PersistentLevel.Trigger")
+        actors = [actor]
+        def loaded(current, actor_type):
+            self.assertIs(current, world)
+            return actors
+        fake = types.SimpleNamespace(Actor=object, GameplayStatics=types.SimpleNamespace(get_all_actors_of_class=loaded))
+        namespace = {"unreal": fake, "re": re}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(EXECUTOR), "exec"), namespace)
+        find = namespace["find_play_actor"]
+        selector = {"actor_path": "/Game/Sub.Sub:PersistentLevel.Trigger"}
+        self.assertIs(find(world, selector), actor)
+        with self.assertRaisesRegex(RuntimeError, "outside"):
+            find(world, {"actor_path": "/Game/Other.Other:PersistentLevel.Trigger"})
+        actors.append(actor)
+        with self.assertRaisesRegex(RuntimeError, "Ambiguous"):
+            find(world, selector)
+
+    def test_runtime_advertises_the_same_fingerprint_in_both_discovery_replies(self):
+        def configure(fake):
+            fake.SystemLibrary = types.SimpleNamespace(get_engine_version=lambda: '5.8')
+
+        result = self.run_document({'commands': [
+            {'id': 'caps', 'action': 'system.capabilities'},
+            {'id': 'describe', 'action': 'system.describe_actions'},
+        ]}, configure)
+        self.assertTrue(result['success'], result)
+        self.assertEqual([command['data']['contract_fingerprint'] for command in result['commands']],
+                         [CONTRACT_FINGERPRINT, CONTRACT_FINGERPRINT])
+
+    def test_result_publication_retries_same_response_after_sharing_violation(self):
+        replace = os.replace
+        attempts = []
+
+        def transient_replace(source, target):
+            if Path(target).name == 'result.json':
+                attempts.append(Path(source).read_bytes())
+                if len(attempts) <= 2:
+                    raise PermissionError('Temporary sharing violation')
+            return replace(source, target)
+
+        with patch.object(os, 'replace', side_effect=transient_replace):
+            result = self.run_document({'run_id': 'retry-same-result', 'commands': []}, lambda _: None)
+        self.assertTrue(result['success'])
+        self.assertEqual(result['run_id'], 'retry-same-result')
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(set(attempts)), 1)
+
+    def test_actor_setter_failure_keeps_potentially_changed_actor(self):
+        path = "/Game/Test/Test.Test:PersistentLevel.Target"
+        class Transaction:
+            def __init__(self, title): pass
+            def cancel(self): pass
+        for action, arguments in (
+            ("level.set_actor_transform", {"transform": {"location": [1, 2, 3], "scale": [2, 2, 2]}}),
+            ("level.set_actor_property", {"property": "hidden", "value": True}),
+        ):
+            with self.subTest(action=action):
+                applied = []
+                def fail_after_write(*values):
+                    applied.append(values)
+                    raise RuntimeError("native setter failed after writing")
+                def configure(fake):
+                    fake.ScopedEditorTransaction = Transaction
+                    fake.Vector = lambda x, y, z: types.SimpleNamespace(x=x, y=y, z=z)
+                    fake.Rotator = lambda **values: types.SimpleNamespace(**values)
+                    actor = types.SimpleNamespace(
+                        get_name=lambda: "Target",
+                        get_path_name=lambda: path,
+                        get_actor_location=lambda: fake.Vector(0, 0, 0),
+                        get_actor_rotation=lambda: fake.Rotator(pitch=0, yaw=0, roll=0),
+                        get_actor_scale3d=lambda: fake.Vector(1, 1, 1),
+                        set_actor_location_and_rotation=lambda *values: applied.append(values),
+                        set_actor_scale3d=fail_after_write,
+                        set_editor_property=fail_after_write,
+                    )
+                    fake.EditorActorSubsystem = object()
+                    fake.get_editor_subsystem = lambda subsystem: types.SimpleNamespace(get_all_level_actors=lambda: [actor])
+                result = self.run_document({"commands": [{"id": "edit", "action": action,
+                    "arguments": {"actor_name": "Target", **arguments}}]}, configure)
+                self.assertTrue(applied)
+                self.assertFalse(result["success"])
+                self.assertTrue(result["partial_changes"])
+                self.assertEqual(result["changed_objects"], [path])
+                self.assertEqual(result["commands"][0]["changed_objects"], [path])
+                self.assertEqual(result["commands"][0]["error"], "native setter failed after writing")
+
+    def test_actor_property_preflight_failure_has_no_changed_objects(self):
+        class Transaction:
+            def __init__(self, title): pass
+            def cancel(self): pass
+        def configure(fake):
+            fake.ScopedEditorTransaction = Transaction
+            fake.EditorActorSubsystem = object()
+            actor = types.SimpleNamespace(get_name=lambda: "Target")
+            fake.get_editor_subsystem = lambda subsystem: types.SimpleNamespace(get_all_level_actors=lambda: [actor])
+        result = self.run_document({"commands": [{"id": "edit", "action": "level.set_actor_property",
+            "arguments": {"actor_name": "Target", "property": "invalid-name", "value": True}}]}, configure)
+        self.assertFalse(result["success"])
+        self.assertIn("Invalid Unreal name", result["commands"][0]["error"])
+        self.assertEqual(result["changed_objects"], [])
+
+    def test_actor_property_requires_all_supplied_identity_fields(self):
+        class Transaction:
+            def __init__(self, title): pass
+            def cancel(self): pass
+        for selectors, expected_success in (
+            ({"actor_name": "Target", "actor_label": "Other"}, False),
+            ({"actor_name": "Other", "actor_label": "Displayed"}, False),
+            ({"actor_name": "Target", "actor_label": "Displayed"}, True),
+            ({"actor_name": "Target"}, True),
+            ({"actor_label": "Displayed"}, True),
+        ):
+            with self.subTest(selectors=selectors):
+                applied = []
+                def configure(fake):
+                    fake.ScopedEditorTransaction = Transaction
+                    fake.EditorActorSubsystem = object()
+                    actor = types.SimpleNamespace(
+                        get_name=lambda: "Target", get_actor_label=lambda: "Displayed",
+                        get_path_name=lambda: "/Game/Test.Test:PersistentLevel.Target",
+                        set_editor_property=lambda *values: applied.append(values))
+                    fake.get_editor_subsystem = lambda subsystem: types.SimpleNamespace(get_all_level_actors=lambda: [actor])
+                result = self.run_document({"commands": [{"id": "edit", "action": "level.set_actor_property",
+                    "arguments": {**selectors, "property": "hidden", "value": True}}]}, configure)
+                self.assertEqual(result["success"], expected_success, result)
+                self.assertEqual(bool(applied), expected_success)
+                self.assertEqual(bool(result["changed_objects"]), expected_success)
+
+    def test_spawn_conflict_modes_require_all_supplied_identity_fields(self):
+        class_path = "/Script/Engine.Actor"
+        class Transaction:
+            def __init__(self, title): pass
+            def cancel(self): pass
+        for mode in ("fail", "reuse", "update"):
+            for selectors, matches in (
+                ({"actor_name": "Target", "actor_label": "Other"}, False),
+                ({"actor_name": "Other", "actor_label": "Displayed"}, False),
+                ({"actor_name": "Target", "actor_label": "Displayed"}, True),
+                ({"actor_name": "Target"}, True),
+                ({"actor_label": "Displayed"}, True),
+            ):
+                with self.subTest(mode=mode, selectors=selectors):
+                    applied = []
+                    def configure(fake):
+                        fake.ScopedEditorTransaction = Transaction
+                        fake.Vector = lambda x, y, z: types.SimpleNamespace(x=x, y=y, z=z)
+                        fake.Rotator = lambda **values: types.SimpleNamespace(**values)
+                        fake.EditorActorSubsystem = object()
+                        fake.load_class = lambda *args: object()
+                        actor = types.SimpleNamespace(
+                            get_name=lambda: "Target", get_actor_label=lambda: "Displayed",
+                            get_path_name=lambda: "/Game/Test.Test:PersistentLevel.Target",
+                            get_class=lambda: types.SimpleNamespace(get_path_name=lambda: class_path),
+                            set_actor_location_and_rotation=lambda *values: applied.append(values),
+                            set_actor_scale3d=lambda *values: applied.append(values))
+                        fake.get_editor_subsystem = lambda subsystem: types.SimpleNamespace(
+                            get_all_level_actors=lambda: [actor],
+                            spawn_actor_from_class=lambda *values: applied.append(values))
+                    result = self.run_document({"commands": [{"id": "spawn", "action": "level.spawn_actor",
+                        "arguments": {**selectors, "class": class_path, "conflict_mode": mode}}]}, configure)
+                    expected_success = matches and mode != "fail"
+                    self.assertEqual(result["success"], expected_success, result)
+                    self.assertEqual(bool(applied), expected_success and mode == "update")
+                    self.assertEqual(bool(result["changed_objects"]), expected_success and mode == "update")
+                    if not expected_success:
+                        self.assertEqual(result["commands"][0]["error_code"], "conflict")
+
     def test_native_graph_failure_keeps_potentially_touched_blueprint(self):
         bp = "/Game/Test/BP_Test.BP_Test"
         class Transaction:
@@ -176,7 +352,7 @@ class ExecutorContractTests(unittest.TestCase):
         def response(plan):
             return {"choices": [{"message": {"content": json.dumps(plan)}}]}
         planner = OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False}, model="test")
-        with patch.object(planner, "_request", side_effect=[response({"actions": ["content.create_folder"]}), response(bad), response(good)]):
+        with patch.object(planner, "_request", side_effect=[response({"outcome": "editor_result", "actions": ["content.create_folder"]}), response(bad), response(good)]):
             result = AgentRun(Transport(), planner).run("create folder")
         self.assertTrue(result["success"], result)
         self.assertEqual(result["phase"], "verify")
@@ -234,6 +410,32 @@ class ExecutorContractTests(unittest.TestCase):
         self.assertEqual(data['assets'][0]['class'], '/Script/Engine.Blueprint')
         self.assertFalse(data['has_more'])
         self.assertEqual(result['changed_objects'], [])
+
+    def test_gameplay_override_rejects_stale_observation(self):
+        changes = []
+        world_path = '/Game/Maps/Arena.Arena'
+        existing = '/Game/Modes/BP_Existing.BP_Existing_C'
+        desired = '/Game/Modes/BP_New.BP_New_C'
+
+        def configure(unreal):
+            current = types.SimpleNamespace(get_path_name=lambda: existing)
+            settings = types.SimpleNamespace(get_editor_property=lambda name: current,
+                                             set_editor_property=lambda *args: changes.append(args))
+            world = types.SimpleNamespace(get_path_name=lambda: world_path, get_world_settings=lambda: settings)
+            editor = types.SimpleNamespace(get_editor_world=lambda: world, get_game_world=lambda: None)
+            unreal.UnrealEditorSubsystem = object()
+            unreal.get_editor_subsystem = lambda cls: editor
+            unreal.ScopedEditorTransaction = lambda name: types.SimpleNamespace(cancel=lambda: None)
+
+        result = self.run_document({'format_version': '1.0', 'commands': [
+            {'id': 'stale', 'action': 'gameplay.set_mode',
+             'arguments': {'world': world_path, 'expected_mode': None, 'game_mode': desired}},
+        ]}, configure)
+
+        self.assertFalse(result['success'], result)
+        self.assertEqual(result['commands'][0]['error_code'], 'game_mode_conflict')
+        self.assertEqual(result['changed_objects'], [])
+        self.assertEqual(changes, [])
 
     def test_result_preserves_submitted_run_id(self):
         run_id = "smoke-run-123"

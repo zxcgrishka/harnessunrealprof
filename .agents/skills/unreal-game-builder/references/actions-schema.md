@@ -138,7 +138,7 @@ The initial allowlist contains `UInputMappingContext::MapKey(const UInputAction*
 
 ## `system.capabilities`
 
-Returns harness and engine versions, supported actions, graph-bridge availability, and graph node kinds.
+Returns harness and engine versions, supported actions, graph-bridge availability, and graph node kinds. `contract_fingerprint` identifies the argument schemas, result schemas, and mutation flags.
 
 ```json
 {"id":"capabilities","action":"system.capabilities","arguments":{}}
@@ -146,7 +146,7 @@ Returns harness and engine versions, supported actions, graph-bridge availabilit
 
 ## `system.describe_actions`
 
-Returns the action catalog and whether each action mutates editor state.
+Returns the action catalog, its `contract_fingerprint`, and whether each action mutates editor state. The CLI requests this catalog when the fingerprint is missing or differs from its local copy.
 
 ```json
 {"id":"describe","action":"system.describe_actions","arguments":{}}
@@ -426,6 +426,7 @@ Disconnects one link using `from` and `to` endpoint objects, or every link on a 
 
 Arguments: `query`, exact `class`, `selected_only`, and `limit` (1–5000).
 For an exact match use `actor_path` or `actor_label`.
+The `tag` filter matches actors with that Unreal tag, and actor records include their tags.
 Actor records include native world bounds (`origin`, `extent`) when available,
 and `static_mesh` for mesh actors. World origin is not necessarily the geometric
 center of the relevant map geometry.
@@ -461,6 +462,8 @@ asset using Unreal's actor factory; it does not create a Content Browser package
 Discover the source with `asset.search` and inspect it first. Engine content may
 be referenced without writing to its package. Conflict reuse of an asset-backed
 actor requires a verifiable matching source mesh; unknown bindings are rejected.
+
+Supply `tags` to give a spawned actor stable selectors for level inspection and Play assertions. An explicit `update` replaces the tags when the field is present. With `reuse`, requested tags must match the existing tags.
 
 ```json
 {"id":"place","action":"level.spawn_actor","arguments":{"asset":"/Game/Props/SM_Discovered.SM_Discovered","actor_label":"Placed Object","transform":{"location":[0,0,100]}}}
@@ -504,6 +507,47 @@ Mutating commands participate in editor Undo transactions. Persistence is explic
 ```json
 {"id":"save","action":"project.save","depends_on":["spawn"],"arguments":{"save_level":true,"save_assets":true}}
 ```
+
+## `gameplay.inspect_level`
+
+Reads the current editor world, its GameMode override, and the override's configured default Pawn class. A null override means the level inherits project settings.
+
+## `gameplay.set_mode`
+
+Takes the inspected `world` and `expected_mode` plus the desired `game_mode` class path. Supply null to clear the override. It checks that the world and previous override still match, accepts only GameModeBase subclasses, and leaves saving to `project.save` with `save_assets: false`.
+
+To configure a new GameMode Blueprint's `default_pawn_class`, use `blueprint.edit` with `set_class_property` and a typed class reference such as `{"$type":"class","path":"/Game/BP_Player.BP_Player_C"}`.
+
+## `gameplay.inspect_play`
+
+Reads the GameMode, local controller and possessed Pawn classes from an active Play world. The configured default Pawn and the actual possessed Pawn are separate observations.
+
+## `gameplay.verify_startup`
+
+Submit as a standalone command with the current editor world object path, expected GameMode class and expected possessed Pawn class. It requests Play, checks what Unreal actually starts, and waits for the test session to end before reporting success. Use a single-player editor Play configuration. An existing Play session is left alone.
+
+Optional `steps` runs up to eight ordered checks after startup. `move_pawn` teleports the possessed Pawn to a world position. `assert_overlap` checks whether it overlaps the single runtime actor with the given tag. `assert_property` reads a scalar property of `"game_mode"`, `"pawn"`, or an actor selected by `{"tag":"..."}`. An assertion waits up to two seconds for the expected value and records the observed value. This can exercise overlap-driven rules without relying on keyboard input.
+
+```json
+[
+  {"kind":"assert_property","target":"game_mode","property":"checkpoints_passed","equals":0},
+  {"kind":"move_pawn","location":[600,0,200]},
+  {"kind":"assert_overlap","tag":"checkpoint_1","equals":true},
+  {"kind":"assert_property","target":"game_mode","property":"checkpoints_passed","equals":1}
+]
+```
+
+Pass the array as `--steps` JSON to `verify-startup` or as the action's `steps` argument. The example assumes the GameMode exposes the named counter and the level contains the tagged checkpoint.
+
+For an existing level actor, use its exact `path` from `level.inspect`. Pass it as `actor_path` on `assert_overlap` or inside `target` on `assert_property`. The harness resolves the corresponding actor in the current Play world. Use tags for actors that only exist at runtime or when their editor path is unavailable.
+
+Use `capture_property` with a property name and target to record a numeric value. After the tested action, use `assert_property_delta` on the same actor and property. It compares the current value minus the most recent capture using `operator: "gte"` or `"lte"` and a signed `value`. A failed check reports the before value, after value and observed delta.
+
+The task agent can freeze this action as an acceptance criterion before editing the project, then run it in its own batch when the plan is ready for verification. Use `path: "game_mode"` with `operator: "equals"` and the expected class path. Command success also requires every requested Play step to pass. A standalone document can be supplied to `ask --verify-json` for an explicit Play check. Research, reconciliation and read-only tasks continue to use inspection commands.
+
+A request such as “Проверь в Play, что режим запускается” uses inspection and an isolated Play check. It skips the editing phase. The explicit `--read-only` option limits the task to inspection, including when the request mentions Play.
+
+`input_action` injects one sample into an existing Enhanced Input Action on the local player. Supply an asset path and a normalized XYZ value such as `[1,0,0]` for a button press. Use a following assertion to check the gameplay effect. `assert_pawn_displacement` compares the same Pawn's position with its position immediately before the latest input sample. Choose `horizontal` or `distance` for magnitude, or `z` for upward displacement. A later `move_pawn` invalidates the baseline. This tests the action and game logic; it does not exercise the physical key binding or a held input.
 
 ## Deliberate exclusions
 

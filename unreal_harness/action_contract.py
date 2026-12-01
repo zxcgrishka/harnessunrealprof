@@ -6,6 +6,8 @@ asset availability still require Unreal. No schema can execute supplied code.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import math
 import re
 from itertools import product
@@ -157,13 +159,14 @@ action("blueprint.graph.remove_node", {**GRAPH, "node": STR, "node_id": STR}, ["
        anyOf=[{"required": ["node"]}, {"required": ["node_id"]}])
 action("blueprint.graph.disconnect", {**GRAPH, "from": ENDPOINT, "to": ENDPOINT, "all": BOOL, "node": STR, "pin": STR}, ["blueprint"], True,
        anyOf=[{"required": ["from", "to"]}, {"required": ["all", "node", "pin"], "properties": {"all": {"const": True}}}])
-action("level.inspect", {"query": {"type": "string"}, "class": PATH, "selected_only": BOOL, "actor_path": PATH, "actor_label": STR,
+action("level.inspect", {"query": {"type": "string"}, "class": PATH, "selected_only": BOOL, "actor_path": PATH, "actor_label": STR, "tag": STR,
        "limit": {"type": "integer", "minimum": 1, "maximum": 5000}},
-       description="Read current-level actors, including name, label, class, path, location, rotation and scale. Filters are top-level arguments.",
+       description="Read current-level actors, including name, label, class, path, transform and tags. Filter by tag to find targets for Play assertions.",
        example={"class": "/Script/Engine.PlayerStart", "limit": 100})
-action("level.spawn_actor", {**ACTOR, "class": PATH, "asset": READ_ASSET, "level": STR, "transform": TRANSFORM}, [], True,
+action("level.spawn_actor", {**ACTOR, "class": PATH, "asset": READ_ASSET, "level": STR, "transform": TRANSFORM,
+       "tags": arr(STR, 0, 32)}, [], True,
        oneOf=[{"required": ["class"]}, {"required": ["asset"]}],
-       description="Place an actor in the current world: supply exactly one of class (native/Blueprint class) or asset (existing placeable mesh/Blueprint/etc). This places scene content, not a Content Browser asset. Inspect level, source and label conflicts first.",
+       description="Place an actor in the current world from a class or placeable asset. Set tags to give it stable selectors for inspection and Play assertions. Inspect the level, source and label conflicts first.",
        example={"class": "/Script/Engine.Actor", "actor_label": "ExampleActor", "transform": {"location": [0, 0, 100]}})
 action('level.create_primitive', {'shape': {'type': 'string', 'enum': list(PRIMITIVE_ASSETS)},
        'actor_label': STR, 'transform': TRANSFORM, 'color': COLOR, 'metallic': UNIT,
@@ -175,6 +178,36 @@ action("level.delete_actor", {"actor_path": PATH, "confirmed": dict(BOOL, const=
        description="Delete one loaded level actor by exact object path after explicit operator confirmation. Does not save.",
        example={"actor_path": "/Game/Example.Example:PersistentLevel.ExampleActor", "confirmed": True})
 action("level.set_actor_property", {**ACTOR, "property": STR, "value": ANY}, ["property", "value"], True, anyOf=ACTOR_CHOICE)
+OPTIONAL_CLASS = {"anyOf": [PATH, {"type": "null"}]}
+action("gameplay.inspect_level", description="Read the editor world's GameMode override and its configured default Pawn class. A null override inherits project settings.")
+action("gameplay.set_mode", {"world": PATH, "expected_mode": OPTIONAL_CLASS, "game_mode": OPTIONAL_CLASS},
+       ["world", "expected_mode", "game_mode"], True,
+       description="Set or clear the current level GameMode override. Use world and expected_mode from gameplay.inspect_level. Supply a GameModeBase class path, not a Blueprint asset path. Save only the level after verification.",
+       example={"world": "/Game/Maps/Arena.Arena", "expected_mode": None, "game_mode": "/Game/Modes/BP_Mode.BP_Mode_C"})
+action("gameplay.inspect_play", description="Read the actual GameMode, local player controller and possessed Pawn in the active Play world. Requires an active Play session. Use exact class predicates to verify startup.")
+PLAY_PROPERTY_TARGET = {"anyOf": [
+    {"enum": ["game_mode", "pawn"]}, obj({"tag": STR}, ["tag"]), obj({"actor_path": PATH}, ["actor_path"]),
+]}
+PLAY_STEP = {"anyOf": [
+    obj({"kind": {"const": "move_pawn"}, "location": VECTOR}, ["kind", "location"]),
+    obj({"kind": {"const": "input_action"}, "asset": READ_ASSET, "value": arr(dict(NUM, minimum=-1, maximum=1), 3, 3)},
+        ["kind", "asset", "value"]),
+    obj({"kind": {"const": "assert_pawn_displacement"}, "axis": {"enum": ["horizontal", "z", "distance"]},
+         "minimum": dict(NUM, minimum=0.001)}, ["kind", "axis", "minimum"]),
+    obj({"kind": {"const": "assert_overlap"}, "tag": STR, "actor_path": PATH, "equals": BOOL}, ["kind", "equals"],
+        oneOf=[{"required": ["tag"]}, {"required": ["actor_path"]}]),
+    obj({"kind": {"const": "assert_property"}, "target": PLAY_PROPERTY_TARGET,
+         "property": NAME, "equals": {"anyOf": [BOOL, NUM, {"type": "string"}, {"type": "null"}]}},
+        ["kind", "target", "property", "equals"]),
+    obj({"kind": {"const": "capture_property"}, "target": PLAY_PROPERTY_TARGET, "property": NAME},
+        ["kind", "target", "property"]),
+    obj({"kind": {"const": "assert_property_delta"}, "target": PLAY_PROPERTY_TARGET, "property": NAME,
+         "operator": {"enum": ["gte", "lte"]}, "value": NUM},
+        ["kind", "target", "property", "operator", "value"]),
+]}
+action("gameplay.verify_startup", {"world": PATH, "game_mode": PATH, "pawn": PATH, "steps": arr(PLAY_STEP, 1, 8)},
+       ["world", "game_mode", "pawn"], True,
+       description="Run a temporary single-player Play session. Assert the actual GameMode and Pawn classes, then optionally run up to eight ordered steps: move the Pawn, inject an Enhanced Input action, or check displacement, overlap or properties. Submit by itself, with Play stopped.")
 action("project.save", {"save_level": BOOL, "save_assets": BOOL}, mutates=True,
        description="Persist level/assets explicitly; do not add this to inspection tasks.")
 action("backend.capabilities")
@@ -258,7 +291,7 @@ RESULTS = {
 }
 ACTOR_RESULT = obj({'name': STR, 'label': STR, 'class': PATH, 'path': PATH, 'primitive': {'enum': list(PRIMITIVE_ASSETS)},
                     'location': VECTOR, 'rotation': VECTOR, 'scale': VECTOR, 'color': COLOR, 'attach_to': STR, 'hidden': BOOL,
-                    'static_mesh': READ_ASSET, 'bounds': obj({'origin': VECTOR, 'extent': VECTOR})})
+                    'tags': arr(STR), 'static_mesh': READ_ASSET, 'bounds': obj({'origin': VECTOR, 'extent': VECTOR})})
 
 
 def PARAMETER_RESULT(value):
@@ -266,6 +299,11 @@ def PARAMETER_RESULT(value):
 
 
 RESULT_SCHEMAS = {
+    'gameplay.inspect_level': obj({'world': PATH, 'game_mode': OPTIONAL_CLASS, 'default_pawn': OPTIONAL_CLASS}),
+    'gameplay.inspect_play': obj({'world': PATH, 'game_mode': OPTIONAL_CLASS, 'controller': OPTIONAL_CLASS,
+                                 'pawn': OPTIONAL_CLASS}),
+    'gameplay.verify_startup': obj({'world': PATH, 'game_mode': PATH, 'controller': PATH,
+                                   'pawn': PATH, 'steps': arr(MAP, 1, 8)}),
     'level.inspect': obj({'actors': arr(ACTOR_RESULT, 0, 5000), 'total': dict(NUM, minimum=0), 'truncated': BOOL}),
     'content.list': obj({'path': GAME, 'directory_exists': BOOL, 'assets': arr(STR), 'total': dict(NUM, minimum=0), 'truncated': BOOL}),
     'asset.inspect': obj({'path': PATH, 'name': STR, 'class': PATH, 'package': PATH, 'asset_class': ANY, 'exists_on_disk': {'anyOf': [BOOL, {'const': None}]}}),
@@ -280,6 +318,9 @@ RESULT_SCHEMAS = {
                                   'static_mesh': ANY})), 'graphs': arr(ANY)}),
 }
 WORKFLOWS = {
+    'gameplay': {'purpose': 'Configure a level to run a GameMode and verify the active player and mode in Play.',
+                 'procedure': 'Discover existing GameModeBase and Pawn Blueprint assets by ancestry. Inspect level settings, assign the chosen GameMode class, read it back and save the level explicitly. In an active Play session inspect the real mode and possessed Pawn.',
+                 'avoid': 'Treating editor configuration or possession as proof that movement, scoring, damage or win conditions work.'},
     'scene': {'purpose': 'Place, move or configure objects in the current level/map (сцена, карта, объекты уровня).',
               'procedure': 'Inspect level actors/transforms/bounds. Use level.create_primitive for built-in geometry; it needs no asset discovery. Use level.spawn_actor for other existing placeable assets/classes. Verify exact identity, primitive/source mesh and transform. Bind every actor check to its label/name/path in the SAME contains predicate, never to an arbitrary array index.',
               'avoid': 'Creating a new Content Browser package or discovering asset factories just to place existing content.'},
@@ -301,6 +342,8 @@ WORKFLOWS = {
 
 # Executable discovery dependencies belong to the tool contract, not user text.
 DISCOVERY = {
+    'gameplay.verify_startup': ['gameplay.inspect_level', 'level.inspect', 'asset.search'],
+    'gameplay.set_mode': ['gameplay.inspect_level', 'asset.search'],
     'level.create_primitive': ['level.inspect'],
     'content.create_folder': ['content.list'],
     'asset.create': ['asset.describe_types', 'content.list'], 'asset.duplicate': ['asset.inspect', 'content.list'],
@@ -316,6 +359,10 @@ DISCOVERY = {
     'blueprint.graph.remove_node': ['blueprint.graph.inspect'], 'blueprint.graph.set_pin_value': ['blueprint.graph.inspect'],
 }
 DISCOVERY_PROBES = {
+    'gameplay.verify_startup': [{'action': 'gameplay.inspect_level', 'arguments': {}},
+                                {'action': 'level.inspect', 'arguments': {'limit': 16}},
+                                {'action': 'asset.search', 'arguments': {'path': '/Game', 'class': 'InputAction', 'limit': 16}}],
+    'gameplay.set_mode': [{'action': 'gameplay.inspect_level', 'arguments': {}}],
     'blueprint.edit': [],
     'blueprint.graph.add_node': [],
     'level.spawn_actor': [{'action': 'level.inspect', 'arguments': {}},
@@ -323,6 +370,8 @@ DISCOVERY_PROBES = {
                           {'action': 'asset.search', 'arguments': {'path': '/Engine/BasicShapes', 'limit': 50}}],
 }
 VERIFICATION_ACTIONS = {
+    'gameplay.verify_startup': ['gameplay.verify_startup'],
+    'gameplay.set_mode': ['gameplay.inspect_level', 'gameplay.verify_startup'],
     'level.create_primitive': ['level.inspect'],
     'content.create_folder': ['content.list'], 'asset.create': ['asset.inspect'],
     'asset.duplicate': ['asset.inspect'], 'asset.save': ['asset.inspect'],
@@ -341,7 +390,8 @@ for _name, _meta in ACTION_METADATA.items():
     _prefix = _name.split('.')[0]
     _meta['workflow'] = ('graphs' if _prefix == 'graph' or _name.startswith('blueprint.graph.') else
                          {'level': 'scene', 'asset': 'assets', 'material': 'materials', 'material_instance': 'materials',
-                          'blueprint': 'blueprints', 'object': 'reflection', 'backend': 'backends', 'content': 'content'}.get(_prefix))
+                          'blueprint': 'blueprints', 'object': 'reflection', 'backend': 'backends', 'content': 'content',
+                          'gameplay': 'gameplay'}.get(_prefix))
     _meta['discovery'] = DISCOVERY.get(_name, [])
     _meta['verification_actions'] = VERIFICATION_ACTIONS.get(_name)
     _meta['discovery_probes'] = copy.deepcopy(DISCOVERY_PROBES.get(_name,
@@ -406,6 +456,10 @@ ACTION_ARGUMENTS = {name: tuple(schema["properties"]) for name, schema in ACTION
 MUTATING_ACTIONS = {name for name, meta in ACTION_METADATA.items() if meta["mutates"]}
 ACTION_CONTRACT = {name: (meta["mutates"], {k: ACTION_SCHEMAS[name]["properties"][k].get("type", "any")
                   for k in ACTION_SCHEMAS[name]["required"]}, not meta["mutates"]) for name, meta in ACTION_METADATA.items()}
+CONTRACT_FINGERPRINT = hashlib.sha256(json.dumps({
+    name: {key: meta[key] for key in ("arguments_schema", "result_schema", "mutates")}
+    for name, meta in ACTION_METADATA.items()
+}, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def describe_contract(actions=None):
@@ -473,7 +527,7 @@ def check(value, schema, path, allow_refs=True, depth=0):
     kind = schema.get("type")
     types = {"string": isinstance(value, str), "boolean": isinstance(value, bool), "object": isinstance(value, dict),
              "array": isinstance(value, list), "number": isinstance(value, (int, float)) and not isinstance(value, bool),
-             "integer": isinstance(value, int) and not isinstance(value, bool)}
+             "integer": isinstance(value, int) and not isinstance(value, bool), "null": value is None}
     if kind and not types.get(kind, False):
         raise ActionValidationError(path + ": must be " + kind, "invalid_arguments")
     if isinstance(value, str):
@@ -542,6 +596,9 @@ def validate_document(document, *, planner=False, expanded=False, _depth=0):
         if name == "level.delete_actor" and (planner or _depth or len(commands) != 1
                 or document.get("recipes") or "recipe_id" in command or "condition" in command):
             raise ActionValidationError("Actor deletion must be a standalone operator command", "approval_required")
+        if name == "gameplay.verify_startup" and (_depth or len(commands) != 1
+                or any(field in command for field in ("condition", "recipe_id", "conflict_mode"))):
+            raise ActionValidationError("Submit gameplay.verify_startup as a standalone command", "invalid_arguments")
         if not isinstance(ident, str) or not ident:
             raise ActionValidationError("Command id must be a non-empty string", "invalid_command")
         if ident in seen:

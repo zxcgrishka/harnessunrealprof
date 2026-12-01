@@ -31,8 +31,11 @@ def validate_response(result, document, *, correlation=True):
     """An ID match alone is not evidence that an execution completed."""
     if not isinstance(result, dict) or type(result.get("success")) is not bool or not isinstance(result.get("commands"), list):
         raise UnrealExecutionError("Invalid Unreal response envelope; execution status is unknown")
-    if correlation and result.get("run_id") != document.get("run_id"):
-        raise UnrealExecutionError("Unreal response correlation mismatch; execution status is unknown")
+    # In-process transports may omit the ID. An explicit ID must always match.
+    if correlation or "run_id" in result:
+        expected = document.get("run_id")
+        if not isinstance(expected, str) or not expected.strip() or result.get("run_id") != expected:
+            raise UnrealExecutionError("Unreal response correlation mismatch; execution status is unknown")
     if result.get("execution_status") == "unknown":
         raise UnrealExecutionError("Unreal execution status is unknown")
     returned = {}

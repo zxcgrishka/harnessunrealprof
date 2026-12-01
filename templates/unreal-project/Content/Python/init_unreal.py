@@ -12,7 +12,7 @@ ACTIONS_FILE = os.path.join(SCRIPT_DIR, "actions.json")
 EXECUTOR_FILE = os.path.join(SCRIPT_DIR, "execute_actions.py")
 PENDING_FILE = os.path.join(SCRIPT_DIR, "harness.pending.json")
 RESULT_FILE = os.path.join(SCRIPT_DIR, "result.json")
-CHECK_INTERVAL = 0.5
+CHECK_INTERVAL = 0.1
 STABLE_DELAY = 1.0
 
 _elapsed_time = 0.0
@@ -21,6 +21,7 @@ _executed_signature = None
 _pending_since = None
 _is_executing = False
 _watcher_handle = None
+_deferred_play = []
 
 
 def watcher_log(message):
@@ -46,7 +47,7 @@ def has_pending_request():
         with open(ACTIONS_FILE, encoding="utf-8-sig") as handle:
             actions = json.load(handle)
         run_id = pending.get("run_id")
-        if not run_id or actions.get("run_id") != run_id:
+        if not run_id or actions != pending:
             return False
         contract = runpy.run_path(os.path.join(SCRIPT_DIR, "action_contract.py"))
         contract["validate_document"](actions)
@@ -64,8 +65,34 @@ def has_pending_request():
         return False
 
 
+def publication_state():
+    """CLI publishes the complete pending document before replacing actions.json."""
+    try:
+        with open(PENDING_FILE, encoding="utf-8-sig") as handle:
+            pending = json.load(handle)
+    except FileNotFoundError:
+        return "manual"
+    except (OSError, ValueError):
+        return "wait"
+    try:
+        with open(ACTIONS_FILE, encoding="utf-8-sig") as handle:
+            actions = json.load(handle)
+        if not isinstance(pending, dict) or not pending.get("run_id") or pending != actions:
+            return "wait"
+        try:
+            with open(RESULT_FILE, encoding="utf-8-sig") as handle:
+                previous = json.load(handle)
+        except (FileNotFoundError, ValueError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("run_id") == pending["run_id"]:
+            return "acknowledged"
+        return "ready"
+    except (OSError, ValueError):
+        return "wait"
+
+
 def execute_actions():
-    global _is_executing
+    global _is_executing, _deferred_play
     if _is_executing:
         return
     if not os.path.isfile(EXECUTOR_FILE):
@@ -74,8 +101,9 @@ def execute_actions():
     _is_executing = True
     try:
         watcher_log("Executing actions.json")
-        runpy.run_path(EXECUTOR_FILE, run_name="__main__")
-        watcher_log("Execution finished")
+        namespace = runpy.run_path(EXECUTOR_FILE, run_name="__main__")
+        _deferred_play = namespace.get("DEFERRED_PLAY", [])
+        watcher_log("Waiting for Play test" if _deferred_play else "Execution finished")
     except Exception as error:
         watcher_error(str(error))
         watcher_error(traceback.format_exc())
@@ -85,6 +113,8 @@ def execute_actions():
 
 def watcher_tick(delta_time):
     global _elapsed_time, _observed_signature, _executed_signature, _pending_since
+    if _deferred_play:
+        return
     _elapsed_time += delta_time
     if _elapsed_time < CHECK_INTERVAL:
         return
@@ -104,16 +134,17 @@ def watcher_tick(delta_time):
             _observed_signature = current_signature
             _pending_since = time.monotonic()
             watcher_log("actions.json change detected")
-            return
         if _pending_since is None:
             return
-        if time.monotonic() - _pending_since < STABLE_DELAY:
+        state = publication_state()
+        if state == "wait" or (state == "manual" and time.monotonic() - _pending_since < STABLE_DELAY):
             return
         _pending_since = None
         if current_signature == _executed_signature:
             return
         _executed_signature = current_signature
-        execute_actions()
+        if state != "acknowledged":
+            execute_actions()
     except Exception as error:
         watcher_error(str(error))
         watcher_error(traceback.format_exc())
