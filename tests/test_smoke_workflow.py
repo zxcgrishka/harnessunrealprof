@@ -1,9 +1,30 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
+from scripts.create_smoke_project import REPO_ROOT, create_project
 from scripts.run_ue_smoke_test import smoke_document
 
 
 class SmokeWorkflowTests(unittest.TestCase):
+    def test_smoke_project_installs_contract_and_only_enables_copied_graph_plugin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plugin = root / "package"
+            plugin.mkdir()
+            (plugin / "UnrealCodexGraph.uplugin").write_text("{}", encoding="utf-8")
+            for name, package in (("basic", None), ("graph", plugin)):
+                with self.subTest(name=name):
+                    project = create_project(root / name, graph_plugin_package=package)
+                    settings = json.loads(project.read_text(encoding="utf-8"))
+                    graph_entries = [entry for entry in settings["Plugins"] if entry["Name"] == "UnrealCodexGraph"]
+                    expected_entries = [] if package is None else [{"Name": "UnrealCodexGraph", "Enabled": True}]
+                    self.assertEqual(graph_entries, expected_entries)
+                    contract = project.parent / "Content/Python/action_contract.py"
+                    self.assertEqual(contract.read_bytes(), (REPO_ROOT / "unreal_harness/action_contract.py").read_bytes())
+                    self.assertEqual((project.parent / "Plugins/UnrealCodexGraph/UnrealCodexGraph.uplugin").is_file(), bool(package))
+
     def test_material_reopen_rejects_lost_parameter_values(self):
         from scripts.run_ue_smoke_test import validate_material_reopen_result
         result = {"success": True, "changed_objects": [], "commands": [

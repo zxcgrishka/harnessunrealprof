@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from unreal_harness.providers import recent_observations, compact_observations, OpenAICompatiblePlanner
 from unreal_harness.action_contract import describe_contract, validate_document
+from unreal_harness.acceptance import evaluate_criteria
 from unreal_harness.protocol import criteria_errors
 
 
@@ -102,6 +103,18 @@ class EvidenceTests(unittest.TestCase):
             validate_document({'commands': [{'id': 'create', 'action': meta['name'], 'arguments': {'shape': shape, 'actor_label': 'Test'}}]})
         with self.assertRaises(ValueError):
             validate_document({'commands': [{'id': 'create', 'action': meta['name'], 'arguments': {'shape': 'arbitrary/path', 'actor_label': 'Test'}}]})
+
+    def test_integer_counts_require_exact_equality(self):
+        criterion = {'id': 'count', 'description': 'Exact actor count', 'path': 'total',
+                     'command': {'id': 'read', 'action': 'level.inspect', 'arguments': {}},
+                     'operator': 'equals', 'value': 20000}
+        response = {'success': True, 'commands': [{'id': 'read', 'success': True, 'data': {'total': 20001}}]}
+        for expected in (20000, 20000.0):
+            with self.subTest(expected=expected):
+                criterion['value'] = expected
+                self.assertFalse(evaluate_criteria([criterion], [response])[0]['success'])
+        response['commands'][0]['data']['total'] = 20000
+        self.assertTrue(evaluate_criteria([criterion], [response])[0]['success'])
 
 
 if __name__ == '__main__':

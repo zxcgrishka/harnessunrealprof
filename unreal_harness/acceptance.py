@@ -1,6 +1,6 @@
-"""Read-only, executable task criteria fixed before any mutation."""
+"""Executable task criteria fixed before project changes."""
 import re
-from .action_contract import check, obj, arr, STR, ANY, is_mutating, validate_document
+from .action_contract import check, obj, arr, STR, ANY, is_mutating, references, validate_document
 from .verification import equivalent
 
 CRITERION_PATH_PATTERN = r"^(([A-Za-z_][A-Za-z0-9_]*|[0-9]+)(\.([A-Za-z_][A-Za-z0-9_]*|[0-9]+))*)?$"
@@ -8,9 +8,25 @@ CRITERION_PATH_PATTERN = r"^(([A-Za-z_][A-Za-z0-9_]*|[0-9]+)(\.([A-Za-z_][A-Za-z
 CRITERION_SCHEMA = obj({"id": STR, "description": STR, "command": {"type": "object"},
                         "path": {"type": "string", "pattern": CRITERION_PATH_PATTERN, "maxLength": 200}, "operator": {"enum": ["equals", "contains", "exists", "present", "gte", "lte"]},
                         "value": ANY}, ["id", "description", "command", "path", "operator"])
-PREPARATION_SCHEMA = obj({"status": {"enum": ["ready", "unsupported"]}, "goal": STR,
-                          "reason": {"type": "string"}, "criteria": arr(CRITERION_SCHEMA, 0, 20)},
+PREPARATION_SCHEMA = obj({"status": {"enum": ["ready", "unsupported", "inspect", "clarify"]}, "goal": STR,
+                          "reason": {"type": "string"}, "criteria": arr(CRITERION_SCHEMA, 0, 20),
+                          "inspection": arr(obj({"id": STR, "action": STR, "arguments": {"type": "object"}},
+                                                ["id", "action", "arguments"]), 1, 3)},
                          ["status", "goal", "criteria"])
+
+
+def validate_preparation(preparation):
+    check(preparation, PREPARATION_SCHEMA, "preparation", allow_refs=False)
+    if preparation["status"] == "clarify" and (preparation["criteria"] or not preparation.get("reason", "").strip()
+                                                or len(preparation["reason"]) > 500):
+        raise ValueError("Clarification requires one short question and empty criteria")
+    if preparation["status"] == "inspect":
+        if "inspection" not in preparation or preparation["criteria"]:
+            raise ValueError("Inspection must specify one to three commands and no criteria")
+        if any(references(preparation["inspection"])):
+            raise ValueError("Criteria inspection requires literal arguments")
+    elif "inspection" in preparation:
+        raise ValueError("Inspection commands require status inspect")
 
 
 def validate_criteria(criteria, available):
@@ -27,8 +43,13 @@ def validate_criteria(criteria, available):
         seen.add(criterion["id"])
         command = criterion["command"]
         validate_document({"commands": [command]})
-        if is_mutating(command) or command["action"] not in available or command.get("condition"):
-            raise ValueError("Acceptance criteria require unconditional available read-only actions")
+        play_verification = command["action"] == "gameplay.verify_startup"
+        if (is_mutating(command) and not play_verification) or command["action"] not in available or command.get("condition"):
+            raise ValueError("Acceptance criteria require unconditional available read-only actions or an isolated Play check")
+        if play_verification:
+            steps = command["arguments"].get("steps", [])
+            if steps and not any(step["kind"].startswith("assert_") for step in steps):
+                raise ValueError("Play acceptance with runtime steps requires at least one behavior assertion")
         if criterion["operator"] not in {"exists", "present"} and "value" not in criterion:
             raise ValueError("Criterion requires a comparison value")
         if criterion["operator"] in {"gte", "lte"} and (type(criterion["value"]) not in (int, float)):
@@ -60,6 +81,14 @@ def evaluate_criteria(criteria, responses):
             passed = found and isinstance(actual, list) and any(equivalent(item, expected) for item in actual)
         elif operator in {"gte", "lte"}:
             passed = found and type(actual) in (int, float) and (actual >= expected if operator == "gte" else actual <= expected)
-        checks.append({"id": criterion["id"], "description": criterion["description"], "success": bool(passed),
-                       "actual": actual, "expected": expected, "operator": operator})
+        outcome = {"id": criterion["id"], "description": criterion["description"], "success": bool(passed),
+                   "actual": actual, "expected": expected, "operator": operator}
+        if criterion["command"]["action"] == "gameplay.verify_startup" and command.get("success") is False:
+            outcome["error"] = command.get("error")
+            outcome["error_code"] = command.get("error_code")
+            failed_step = next((step for step in command.get("data", {}).get("steps", [])
+                                if step.get("passed") is False), None)
+            if failed_step is not None:
+                outcome["failed_step"] = failed_step
+        checks.append(outcome)
     return checks

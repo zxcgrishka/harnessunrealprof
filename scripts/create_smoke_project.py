@@ -21,6 +21,8 @@ def parse_args(argv=None):
 
 def create_project(output, force=False, graph_plugin_package=None):
     output = output.expanduser().resolve()
+    if graph_plugin_package and not (graph_plugin_package / "UnrealCodexGraph.uplugin").is_file():
+        raise ValueError("Graph plugin package must contain UnrealCodexGraph.uplugin: {}".format(graph_plugin_package))
     if output.exists():
         if not force:
             raise ValueError("Output already exists; pass --force to replace it: {}".format(output))
@@ -43,6 +45,7 @@ def create_project(output, force=False, graph_plugin_package=None):
                 shutil.copytree(str(graph_plugin_package), str(output / source.name / "UnrealCodexGraph"))
             else:
                 shutil.copytree(str(source), str(output / source.name), ignore=shutil.ignore_patterns("UnrealCodexGraph"))
+    shutil.copyfile(REPO_ROOT / "unreal_harness/action_contract.py", output / "Content/Python/action_contract.py")
     return output / "UnrealCodexHarnessSmoke.uproject"
 
 

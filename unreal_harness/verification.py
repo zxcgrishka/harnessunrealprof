@@ -5,7 +5,14 @@ from .action_contract import is_mutating
 
 def equivalent(actual, expected):
     if isinstance(expected, (int, float)) and not isinstance(expected, bool):
-        return isinstance(actual, (int, float)) and not isinstance(actual, bool) and math.isclose(actual, expected, abs_tol=0.001, rel_tol=0.0001)
+        if type(actual) is int:
+            return actual == expected
+        if type(actual) is float:
+            try:
+                return math.isclose(actual, expected, abs_tol=0.001, rel_tol=0.0001)
+            except OverflowError:
+                return False
+        return False
     if isinstance(expected, list):
         return isinstance(actual, list) and len(actual) == len(expected) and all(equivalent(a, e) for a, e in zip(actual, expected))
     if isinstance(expected, dict):
@@ -53,10 +60,13 @@ def build_verification(plan, executed):
     # Compare final state after repeated writes, not intermediate expected values.
     merged = []
     targets = {}
+    actor_actions = {"level.spawn_actor", "level.create_primitive", "level.set_actor_transform"}
     for command, data in pairs:
         name, args = command["action"], command.get("arguments", {})
-        target = args.get("object") if name == "object.set" else data.get("name", data.get("actor_name")) if name in {"level.spawn_actor", "level.set_actor_transform"} else args.get("blueprint") if name == "blueprint.edit" else args.get("material_instance") if name == "material_instance.set_parameters" else None
-        key = ("actor" if name.startswith("level.") else name, str(target))
+        target_field = {"object.set": "object", "blueprint.edit": "blueprint",
+                        "material_instance.set_parameters": "material_instance"}.get(name)
+        target = args.get(target_field)
+        key = (name, str(target))
         if target and key in targets:
             previous, _ = merged[targets[key]]
             previous_args = previous["arguments"]
@@ -67,8 +77,7 @@ def build_verification(plan, executed):
                 for field in ("scalar", "vector", "static_switch"):
                     combined_args[field] = {**previous_args.get(field, {}), **args.get(field, {})}
             else:
-                field = "properties" if name == "object.set" else "transform"
-                combined_args = dict(args, **{field: {**previous_args.get(field, {}), **args.get(field, {})}})
+                combined_args = dict(args, properties={**previous_args["properties"], **args["properties"]})
             combined = dict(command, arguments=combined_args)
             merged[targets[key]] = (combined, data)
         else:
@@ -76,6 +85,7 @@ def build_verification(plan, executed):
                 targets[key] = len(merged)
             merged.append((command, data))
     pairs = merged
+    actor_expectations = {}
     for command, data in pairs:
         name, args = command["action"], command.get("arguments", {})
         probe_action, probe_args, expected = None, {}, {}
@@ -108,13 +118,19 @@ def build_verification(plan, executed):
             probe_action = "object.inspect"
             probe_args = {"object": args["object"], "properties": list(args["properties"])}
             expected = {"properties": args["properties"]}
-        elif name in {"level.spawn_actor", "level.create_primitive", "level.set_actor_transform"}:
+        elif name in actor_actions:
             actor_name = data.get("actor_name", data.get("name"))
             if not actor_name:
                 uncovered.append(command["id"] + ": missing actor identity")
                 continue
             probe_action, probe_args = "level.inspect", {"query": actor_name, "limit": 5000}
             expected = {"actor_name": actor_name, "transform": args.get("transform", {})}
+            if data.get("updated") and name != "level.set_actor_transform":
+                # Spawn updates reset omitted axes to the executor's defaults.
+                expected["transform"] = {"location": [0, 0, 0], "rotation": [0, 0, 0],
+                                         "scale": [1, 1, 1], **expected["transform"]}
+            if name == 'level.spawn_actor' and 'tags' in args:
+                expected['tags'] = args['tags']
             if name == 'level.create_primitive':
                 from .action_contract import PRIMITIVE_ASSETS
                 expected['static_mesh'] = PRIMITIVE_ASSETS[args['shape']]
@@ -123,6 +139,16 @@ def build_verification(plan, executed):
                     expected['static_mesh'] = data.get('source_asset', args['asset'])
                 else:
                     uncovered.append(command['id'] + ': source asset binding requires explicit type-specific verification')
+            # Different commands on the same actor can contribute independent checks.
+            if actor_name in actor_expectations:
+                previous = actor_expectations[actor_name]
+                if name == "level.set_actor_transform":
+                    expected["transform"] = {**previous["transform"], **expected["transform"]}
+                elif data.get("reused") and not data.get("updated"):
+                    expected["transform"] = previous["transform"]
+                previous.update(expected)
+                continue
+            actor_expectations[actor_name] = expected
         elif name == "level.set_actor_property":
             probe_action, probe_args = "object.inspect", {"object": data["actor"], "properties": [args["property"]]}
             expected = {"properties": {args["property"]: args["value"]}}
@@ -162,6 +188,9 @@ def evaluate_verification(result, checks):
             valid = valid and actor is not None
             if actor:
                 valid = valid and all(equivalent(actor.get(k), v) for k, v in expected["transform"].items())
+                if 'tags' in expected:
+                    valid = valid and 'tags' in actor and (
+                        {tag.casefold() for tag in actor['tags']} == {tag.casefold() for tag in expected['tags']})
                 if 'static_mesh' in expected:
                     actual_mesh = actor.get('static_mesh')
                     valid = valid and isinstance(actual_mesh, str) and actual_mesh.split('.')[0] == expected['static_mesh'].split('.')[0]

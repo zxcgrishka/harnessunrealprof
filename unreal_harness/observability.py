@@ -14,7 +14,7 @@ def redact(value, secrets=()):
         return [redact(item, secrets) for item in value]
     if isinstance(value, str):
         for secret in secrets:
-            if secret:
+            if isinstance(secret, str) and secret:
                 value = value.replace(secret, '[REDACTED]')
         value = re.sub(r'(?i)Bearer\s+[^\s"\']+', 'Bearer [REDACTED]', value)
         value = re.sub(r'(?i)((?:api[_-]?key|password|access_token|authorization)["\']?\s*[:=]\s*["\']?)[^\s,"\'}]+', r'\1[REDACTED]', value)
