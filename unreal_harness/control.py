@@ -32,7 +32,7 @@ def registry_check():
         if any(ACTION_METADATA[required]['mutates'] for required in meta.get('discovery', []) if required in ACTION_METADATA):
             errors.append(name + ': discovery must be read-only')
         for probe in meta.get('verification_actions') or []:
-            if probe not in ACTION_METADATA or ACTION_METADATA[probe]['mutates']:
+            if probe not in ACTION_METADATA or (ACTION_METADATA[probe]['mutates'] and probe != 'gameplay.verify_startup'):
                 errors.append(name + ': invalid verification action ' + probe)
         if meta['arguments_schema'] != ACTION_SCHEMAS[name]:
             errors.append(name + ': argument schema differs')

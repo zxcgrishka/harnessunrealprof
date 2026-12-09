@@ -11,6 +11,8 @@ from pathlib import Path
 from .providers import connection_settings, list_models
 from .health import inspect_project, summarize
 from .task_store import list_tasks
+from .task_history import format_tasks, show_task, resolve_task_id, interactive_result
+from .permissions import MODES
 from .project_setup import distribution_root, needs_native, ensure_native
 from .execution import commandlet_session
 from .model_profile import profile as validate_profile
@@ -226,9 +228,15 @@ def prepare_project(settings, *, start_editor=False):
 HELP = """Пишите задачу обычными словами и нажимайте Enter.
 /new        начать новую задачу без предыдущего контекста
 /tasks      список задач
+/show [ID]  ход, проверки и изменения задачи (без ID — последняя)
+/continue ID выбрать контекст для следующего запроса без запуска действий
 /memory     постоянная память; /memory запрос — поиск наблюдений
 /diagnose   отчёт о последней остановленной задаче; /diagnose ID — о конкретной
 /resume ID  продолжить остановленную задачу
+/answer ID ТЕКСТ  ответить на уточняющий вопрос агента
+/pause ID   запросить паузу задачи, запущенной в другом окне
+/plan ЗАДАЧА  осмотреть проект и показать первый пакет изменений без применения
+/permissions [review|auto|plan|read-only]  показать или изменить режим сеанса
 /setup      изменить проект, API, модель и запуск Unreal
 /profile    параметры модели; /profile ПАРАМЕТР JSON_ЗНАЧЕНИЕ — изменить
 /probe      проверить фактическое соблюдение JSON Schema сервером
@@ -244,7 +252,11 @@ HELP = """Пишите задачу обычными словами и нажи�
 
 def show_progress(event):
     kind = event.get("kind")
-    if kind == "model_request":
+    if kind == "host_build" and event.get("task_id"):
+        print("  Задача " + event["task_id"], flush=True)
+    elif kind == "project_instructions":
+        print("  Правила проекта · " + event["source"] + " · " + event["sha256"][:12], flush=True)
+    elif kind == "model_request":
         print("  Модель обдумывает следующий шаг…", flush=True)
     elif kind == "context_compaction":
         print("  Ответ не поместился в контекст модели. Сокращаю наблюдения и повторяю запрос…", flush=True)
@@ -264,6 +276,13 @@ def show_progress(event):
         document = event["document"]
         print("  " + ("Проверка плана" if document.get("dry_run") else "Unreal") + ": " +
               ", ".join(command["action"] for command in document["commands"]), flush=True)
+    elif kind == "task_preparation" and event["preparation"].get("criteria"):
+        print("  Как проверю результат:", flush=True)
+        for criterion in event["preparation"]["criteria"]:
+            print("    · " + criterion["description"], flush=True)
+    elif kind == "verification":
+        for check in event["checks"]:
+            print("  {} {}".format("✓" if check["success"] else "×", check["description"]), flush=True)
     elif kind == "viewport_vlm_review":
         review = event.get("review") or {}
         print("  Визуальная проверка вьюпорта (VLM): " + review.get("verdict", "") + " — " + review.get("reason", ""), flush=True)
@@ -312,9 +331,10 @@ def launch(argv=None, *, cli_main=None):
         print("Подготовка: " + str(exc))
     print("\n" + HELP)
     session = None
+    permissions = "review"
     while True:
         try:
-            task = input("\nВы> ").strip()
+            task = input("\n[{}{}] Вы> ".format(permissions, " · " + session[:8] if session else "")).strip()
             if not task:
                 continue
             if task in {"/exit", "/quit"}:
@@ -322,6 +342,21 @@ def launch(argv=None, *, cli_main=None):
             if task == "/help":
                 print(HELP)
                 continue
+            if task == "/permissions" or task.startswith("/permissions "):
+                requested = task[len("/permissions"):].strip()
+                if requested and requested not in MODES:
+                    print("Режимы: " + ", ".join(MODES))
+                    continue
+                permissions = requested or permissions
+                print("Режим сеанса: " + permissions)
+                continue
+            mode = permissions
+            if task == "/plan" or task.startswith("/plan "):
+                task = task[len("/plan"):].strip()
+                if not task or task.startswith("/") or permissions == "read-only":
+                    print("Использование: /plan ЗАДАЧА в режиме review, auto или plan")
+                    continue
+                mode = "plan"
             if task == "/new":
                 session = None
                 print("Контекст очищен.")
@@ -342,7 +377,26 @@ def launch(argv=None, *, cli_main=None):
                 install_runtime(settings)
                 continue
             if task == "/tasks":
-                print(json.dumps(list_tasks(settings["project"]), ensure_ascii=False, indent=2))
+                print(format_tasks(list_tasks(settings["project"]), active=session))
+                continue
+            if task.startswith("/pause "):
+                from .session_control import request_pause
+                selected = resolve_task_id(settings["project"], task[len("/pause "):].strip())
+                request_pause(settings["project"], selected)
+                print("Запрошена пауза после текущей операции. /show " + selected)
+                continue
+            if task == "/show" or task.startswith("/show "):
+                print(show_task(settings["project"], task[len("/show"):].strip() or None))
+                continue
+            if task == "/continue" or task.startswith("/continue "):
+                from .task_store import load_task
+                selector = task[len("/continue"):].strip()
+                if not selector:
+                    raise ValueError("Использование: /continue ID (см. /tasks)")
+                selected = resolve_task_id(settings["project"], selector)
+                saved = load_task(settings["project"], selected)
+                session = saved["task_id"]
+                print("Контекст выбран: " + session + ". Напишите следующий запрос; действия пока не запускались.")
                 continue
             if task == "/diagnose" or task.startswith("/diagnose "):
                 from .diagnostics import diagnose_task
@@ -387,6 +441,9 @@ def launch(argv=None, *, cli_main=None):
                 continue
             delete_request = re.fullmatch(r'(?:удали\s+(?:актор|объект)|delete\s+(?:actor|object))\s+(.+)', task, re.I)
             if task == '/delete' or task.startswith('/delete ') or delete_request:
+                if mode in {"plan", "read-only"}:
+                    print("В этом режиме удаление запрещено.")
+                    continue
                 label = (delete_request.group(1) if delete_request else task[len('/delete'):]).strip().strip('"«»')
                 if not label:
                     print('Использование: /delete <точная метка актора>')
@@ -395,7 +452,7 @@ def launch(argv=None, *, cli_main=None):
                     cli_main(["delete-actor", "--project", settings["project"], "--actor-label", label,
                               "--timeout", str(settings.get('model_profile', {}).get('unreal_timeout', 120))])
                 continue
-            if task.startswith("/") and not task.startswith("/resume "):
+            if task.startswith("/") and not task.startswith(("/resume ", "/answer ")):
                 print("Неизвестная команда. /help — справка.")
                 continue
             if not settings.get("model"):
@@ -408,7 +465,7 @@ def launch(argv=None, *, cli_main=None):
                 print("Выбранная модель отсутствует в API. Выполните /setup.")
                 continue
             budgets = settings.get('model_profile', {})
-            options = ["--project", settings["project"], "--model", settings["model"],
+            options = ["--project", settings["project"], "--model", settings["model"], "--permissions", mode,
                        "--timeout", str(budgets.get('unreal_timeout', 120)),
                        "--llm-timeout", str(budgets.get('timeout', 300)),
                        "--task-timeout", str(budgets.get('task_timeout', 900)),
@@ -426,10 +483,21 @@ def launch(argv=None, *, cli_main=None):
             if not custom_cli:
                 _reload_if_changed()
                 from .cli import main as cli_main
-            if task.startswith("/resume "):
-                cli_main(["resume", task[len("/resume "):].strip(), *options], result_callback=remember, progress_callback=show_progress)
+            if task.startswith("/answer "):
+                parts = task.split(maxsplit=2)
+                if len(parts) != 3:
+                    print("Использование: /answer ID ТЕКСТ")
+                    continue
+                selected = resolve_task_id(settings["project"], parts[1])
+                command = ["resume", selected, "--answer", parts[2], *options]
+            elif task.startswith("/resume "):
+                selected = task[len("/resume "):].strip()
+                if re.fullmatch(r"[a-f0-9]{1,31}", selected):
+                    selected = resolve_task_id(settings["project"], selected)
+                command = ["resume", selected, *options]
             else:
-                cli_main(["ask", task, *options, *(["--session", session] if session else [])], result_callback=remember, progress_callback=show_progress)
+                command = ["ask", task, *options, *(["--session", session] if session else [])]
+            cli_main(command, result_callback=remember, progress_callback=show_progress, result_formatter=interactive_result)
             if captured:
                 session = captured[-1]
         except EOFError:

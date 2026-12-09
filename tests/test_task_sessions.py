@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA, act
 from unreal_harness.task_agent import TaskAgent
@@ -20,6 +21,45 @@ class SessionTests(unittest.TestCase):
 
     def stopped(self):
         return TaskAgent(self.world, Planner([RESEARCH, CREATE]), max_steps=2).run("create /Game/Target")
+
+    def test_listing_uses_json_when_memory_is_corrupt(self):
+        original = self.stopped()
+        database = self.root / "Saved/HarnessMemory/memory.sqlite3"
+        database.write_bytes(b"invalid sqlite database")
+        with self.assertLogs("unreal_harness.task_store", level="WARNING") as logs:
+            tasks = list_tasks(self.root)
+        self.assertIn("SQLite", logs.output[0])
+        self.assertEqual([task["task_id"] for task in tasks], [original["task_id"]])
+        self.assertEqual(database.read_bytes(), b"invalid sqlite database")
+        Path(original["audit_path"]).unlink()
+        with self.assertRaises(OSError):
+            list_tasks(self.root)
+
+    def test_resume_rejects_mismatched_response_in_checkpoint(self):
+        original = self.stopped()
+        path = Path(original["audit_path"])
+        state = load_task(self.root, original["task_id"])
+        response = next(e for e in state["events"] if e["kind"] == "unreal_response")
+        response["result"]["run_id"] = "another-request"
+        path.write_text(json.dumps(state), encoding="utf-8")
+        count = len(self.world.documents)
+        result = TaskAgent(self.world, Planner([])).resume(original["task_id"])
+        self.assertIn("correlation", result["error"])
+        self.assertEqual(len(self.world.documents), count)
+
+    def test_task_listing_survives_checkpoint_removed_during_scan(self):
+        completed_scan = self.stopped()
+        vanishing = Path(completed_scan["audit_path"]).with_name("f" * 32 + ".json")
+        vanishing.touch()
+        stat = Path.stat
+
+        def remove_during_stat(path, *args, **kwargs):
+            if path == vanishing:
+                vanishing.unlink(missing_ok=True)
+            return stat(path, *args, **kwargs)
+
+        with patch.object(Path, "stat", remove_during_stat):
+            self.assertEqual([item["task_id"] for item in list_tasks(self.root)], [completed_scan["task_id"]])
 
     def test_resume_reads_then_checks_original_criteria_without_recreating(self):
         original = self.stopped()
@@ -181,7 +221,7 @@ class SessionTests(unittest.TestCase):
         context = {"action_catalog": describe_contract(), "phase": "research", "criteria": [],
                    "history": [], "steps_remaining": 8, "read_only": False,
                    "host_discovery": True, "previous_task": previous}
-        answer = {"choices": [{"message": {"content": '{"actions":["level.create_primitive"]}'}}]}
+        answer = {"choices": [{"message": {"content": '{"outcome":"editor_result","actions":["level.create_primitive"]}'}}]}
         with patch.object(planner, "_request", return_value=answer) as request:
             step = planner.next_step("Create a simple car", context)
         payload = json.loads(request.call_args.args[0]["messages"][1]["content"])

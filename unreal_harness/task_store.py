@@ -1,11 +1,13 @@
 """Project-bound task checkpoints and conservative recovery of interrupted requests."""
 import copy
 import json
+import logging
 import re
 from pathlib import Path
 
 from .action_contract import validate_document
 from .execution import validate_response, UnrealExecutionError
+from .permissions import MODES
 
 
 def project_root(project):
@@ -35,6 +37,10 @@ def load_task(project, task_id):
         raise ValueError("Checkpoint has no task")
     if type(state.get("read_only")) is not bool or not isinstance(state.get("report"), dict):
         raise ValueError("Invalid checkpoint settings")
+    if state.get("permissions", "auto") not in MODES or (state.get("permissions") == "read-only" and not state["read_only"]):
+        raise ValueError("Invalid checkpoint permissions")
+    if type(state.get("play_only", False)) is not bool or (state.get("play_only") and not state["read_only"]):
+        raise ValueError("Invalid checkpoint Play policy")
     for key in ("criteria", "history", "events"):
         if not isinstance(state.get(key), list) or any(not isinstance(item, dict) for item in state[key]):
             raise ValueError("Invalid checkpoint " + key)
@@ -92,13 +98,33 @@ def recover_task(project, state):
     return state
 
 
+def _checkpoint_paths(root, *, newest_first):
+    dated = []
+    for path in (root / "Saved/HarnessTasks").glob("*.json"):
+        try:
+            modified = path.stat().st_mtime_ns
+        except FileNotFoundError:
+            continue
+        except OSError:
+            modified = 0  # Keep unreadable files visible to the caller's error handling.
+        dated.append((modified, path))
+    return [path for _, path in sorted(dated, key=lambda item: item[0], reverse=newest_first)]
+
+
 def list_tasks(project):
     root = project_root(project)
     summaries = []
-    from .memory import ProjectMemory
-    paths = sorted((root / "Saved/HarnessTasks").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    from .memory import MemoryStoreError, ProjectMemory
+    paths = _checkpoint_paths(root, newest_first=True)
     known = {path.stem for path in paths}
-    paths.extend(root / "Saved/HarnessTasks" / (ident + ".json") for ident in ProjectMemory(root).task_ids() if ident not in known)
+    try:
+        stored_ids = ProjectMemory(root).task_ids()
+    except MemoryStoreError as exc:
+        if not paths:
+            raise
+        logging.getLogger(__name__).warning("SQLite unavailable, listing only JSON checkpoints: %s", exc)
+        stored_ids = []
+    paths.extend(root / "Saved/HarnessTasks" / (ident + ".json") for ident in stored_ids if ident not in known)
     for path in paths:
         try:
             state = load_task(root, path.stem)
@@ -115,11 +141,11 @@ def import_checkpoints(project, memory=None):
     from .memory import ProjectMemory
     memory = memory or ProjectMemory(project)
     imported, errors = 0, []
-    for path in sorted((project_root(project) / "Saved/HarnessTasks").glob("*.json"), key=lambda p: p.stat().st_mtime):
+    for path in _checkpoint_paths(project_root(project), newest_first=False):
         try:
             memory.save(load_task(project, path.stem))
             imported += 1
-        except (ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             errors.append({"task_id": path.stem, "error": str(exc)})
     memory.finish_import()
     return {"imported": imported, "errors": errors}
