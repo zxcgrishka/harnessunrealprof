@@ -7,9 +7,72 @@ from pathlib import Path
 from .execution import FileExecutionTransport, UnrealExecutionError, validate_response
 from .providers import ProviderError, list_models
 from .compatibility import validate_runtime
+from .action_contract import expand_document_recipes, is_mutating, validate_document
 
 
-def inspect_project(project):
+def inspect_pending(root):
+    runtime = root / "Content/Python"
+    pending_path = runtime / "harness.pending.json"
+    if not pending_path.exists():
+        return None
+    check = {"name": "pending", "status": "fail", "pending_path": str(pending_path),
+             "actions_path": str(runtime / "actions.json"), "result_path": str(runtime / "result.json"),
+             "publication": "unconfirmed", "execution_status": "unknown", "audit_paths": []}
+    try:
+        pending = json.loads(pending_path.read_text(encoding="utf-8-sig"))
+        validate_document(pending)
+        run_id = pending.get("run_id")
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("invalid pending run_id")
+    except (OSError, ValueError, TypeError) as exc:
+        check.update(message="Invalid pending request: " + str(exc),
+                     fix="Review harness.pending.json with Editor closed")
+        return check
+    check["run_id"] = run_id
+    commands = expand_document_recipes(pending)[0]["commands"]
+    check["may_mutate"] = not pending.get("dry_run", False) and any(is_mutating(command) for command in commands)
+    try:
+        actions = json.loads((runtime / "actions.json").read_text(encoding="utf-8-sig"))
+        if actions == pending:
+            check["publication"] = "published"
+        elif isinstance(actions, dict) and actions.get("run_id") == run_id:
+            check["publication_error"] = "Mailbox content differs from the pending document for the same run_id"
+        else:
+            check["publication_error"] = "Current mailbox does not contain the pending request"
+    except (OSError, ValueError) as exc:
+        check["publication_error"] = str(exc)
+
+    candidates = [runtime / "result.json", *sorted((root / "Saved/HarnessAudit").glob("*.json"))]
+    confirmed = None
+    for path in candidates:
+        try:
+            envelope = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(envelope, dict):
+                continue
+            result = envelope.get("result", envelope)
+            if not isinstance(result, dict) or result.get("run_id") != run_id:
+                continue
+            if "submitted_document" in envelope and envelope["submitted_document"] != pending:
+                continue
+            validate_response(result, pending)
+        except (OSError, ValueError, TypeError, UnrealExecutionError):
+            continue
+        if path != runtime / "result.json":
+            check["audit_paths"].append(str(path))
+        if confirmed is None:
+            confirmed = result
+            check["evidence_path"] = str(path)
+    if confirmed is None:
+        check.update(message="Unacknowledged request " + run_id + ". Execution status is unknown",
+                     fix="Review the pending document, result.json and Saved/HarnessAudit before retrying. Recover the saved task through resume")
+    else:
+        check.update(status="warning", message="Confirmed response for pending request " + run_id + ". Recover the saved task before continuing",
+                     execution_status="confirmed_success" if confirmed["success"] else "confirmed_failure",
+                     changed_objects=confirmed.get("changed_objects", []))
+    return check
+
+
+def inspect_project(project, *, allow_runtime_drift=False):
     requested = Path(project).expanduser().resolve()
     root = requested.parent if requested.suffix.lower() == ".uproject" else requested
     checks = []
@@ -52,35 +115,21 @@ def inspect_project(project):
             content = installed.read_text(encoding="utf-8-sig")
             ast.parse(content)
             if source.is_file() and content != source.read_text(encoding="utf-8-sig"):
-                record(filename, "fail", "Installed runtime is outdated or modified", fix)
+                record(filename, "warning" if allow_runtime_drift else "fail", "Installed runtime is outdated or modified", fix)
             else:
                 record(filename, "pass", "Installed runtime syntax and available source comparison passed")
         except (OSError, SyntaxError, ValueError) as exc:
             record(filename, "fail", str(exc), fix)
-    pending_path = root / "Content/Python/harness.pending.json"
-    if pending_path.exists():
-        try:
-            pending = json.loads(pending_path.read_text(encoding="utf-8-sig"))
-            run_id = pending["run_id"]
-            if not isinstance(run_id, str) or not run_id:
-                raise ValueError("invalid pending run_id")
-            try:
-                result = json.loads((root / "Content/Python/result.json").read_text(encoding="utf-8-sig"))
-                validate_response(result, pending)
-                complete = True
-            except (OSError, ValueError, TypeError, UnrealExecutionError):
-                complete = False
-            record("pending", "warning" if complete else "fail", "Late response ready for archival" if complete else "Unacknowledged request: " + run_id,
-                   None if complete else "Check result.json and the pending document; review execution before retrying")
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            record("pending", "fail", "Invalid pending request: " + str(exc), "Review harness.pending.json with Editor closed")
+    pending = inspect_pending(root)
+    if pending is not None:
+        checks.append(pending)
     return root, checks
 
 
 def diagnose(project, *, offline=False, endpoint=None, model=None, api_key=None, timeout=5.0,
              transport_factory=FileExecutionTransport, models_loader=list_models):
     root, checks = inspect_project(project)
-    local_ready = not any(check["status"] == "fail" for check in checks)
+    local_ready = not any(check["status"] == "fail" or check["name"] == "pending" for check in checks)
     if not offline:
         if local_ready:
             try:
@@ -97,6 +146,9 @@ def diagnose(project, *, offline=False, endpoint=None, model=None, api_key=None,
             except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                 fix = "Wait for the other CLI task to finish" if "Another harness task" in str(exc) else "Open this project in Editor and check [AI WATCHER] in Output Log"
                 checks.append({"name": "editor", "status": "fail", "message": str(exc), "fix": fix})
+                pending = inspect_pending(root)
+                if pending is not None:
+                    checks.append(pending)
         else:
             checks.append({"name": "editor", "status": "skipped", "message": "Resolve project/runtime/pending failures first"})
         try:
@@ -120,5 +172,20 @@ def summarize(report):
             lines.append("  Next: " + check["fix"])
         if "models" in check:
             lines.append("  Models: " + ", ".join(check["models"]))
+        if check["name"] == "pending" and "publication" in check:
+            lines.append("  Publication: " + check["publication"] + " (" + check["actions_path"] + ")")
+            lines.append("  Execution: " + check["execution_status"])
+            if "may_mutate" in check:
+                lines.append("  Request may mutate assets: " + str(check["may_mutate"]))
+            lines.append("  Pending document: " + check["pending_path"])
+            lines.append("  Result mailbox: " + check["result_path"])
+            if "publication_error" in check:
+                lines.append("  Publication detail: " + check["publication_error"])
+            if "evidence_path" in check:
+                lines.append("  Confirmed evidence: " + check["evidence_path"])
+            if check["audit_paths"]:
+                lines.append("  Audit: " + ", ".join(check["audit_paths"]))
+            if check.get("changed_objects"):
+                lines.append("  Changed objects: " + ", ".join(check["changed_objects"]))
     lines.append("Diagnostics: " + ("PASS (offline)" if report["offline"] else "PASS") if report["success"] else "Diagnostics: FAIL")
     return "\n".join(lines)

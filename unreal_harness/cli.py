@@ -11,6 +11,8 @@ from typing import Any, Callable, Sequence
 
 from .agent import AgentRun
 from .task_agent import TaskAgent
+from .permissions import MODES
+from .observability import redact
 from .hooks import Hooks
 from .task_store import list_tasks, load_task
 from .execution import FileExecutionTransport
@@ -62,6 +64,11 @@ def build_document(args: argparse.Namespace) -> dict[str, Any]:
     command_name = args.command
     if command_name == "capabilities":
         action, arguments = "system.capabilities", {}
+    elif command_name == "verify-startup":
+        action, arguments = "gameplay.verify_startup", {
+            "world": args.world, "game_mode": args.game_mode, "pawn": args.pawn}
+        if args.steps is not None:
+            arguments["steps"] = args.steps
     elif command_name == "inspect-level":
         action = "level.inspect"
         arguments = {"limit": args.limit}
@@ -106,6 +113,13 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-editor", action="store_true"); p.add_argument("--setup", action="store_true")
     def command(name: str) -> argparse.ArgumentParser:
         child = sub.add_parser(name); _common(child); return child
+
+    startup = command("verify-startup")
+    startup.set_defaults(timeout=45.0)
+    startup.add_argument("--world", required=True, help="Exact current map object path")
+    startup.add_argument("--game-mode", required=True, help="Expected GameMode class path")
+    startup.add_argument("--pawn", required=True, help="Expected possessed Pawn class path")
+    startup.add_argument("--steps", type=_json_value, help="Optional JSON array of Play test steps")
     command("capabilities")
     p = command("doctor"); p.set_defaults(timeout=5.0)
     p.add_argument("--offline", action="store_true"); p.add_argument("--json", action="store_true")
@@ -131,11 +145,19 @@ def make_parser() -> argparse.ArgumentParser:
         p = command(name)
         if name == "ask":
             p.add_argument("--preview", action="store_true", help="Validate a single-pass plan without executing it")
+        if name == "resume":
+            decision = p.add_mutually_exclusive_group()
+            decision.add_argument("--approve-batch", help="Approve only the matching pending batch after fresh inspection")
+            decision.add_argument("--answer", help="Answer a pending clarification and inspect the project again")
         if name != "chat":
             p.add_argument("task" if name == "ask" else "task_id")
         p.add_argument("--model"); p.add_argument("--endpoint"); p.add_argument("--api-key")
         p.add_argument('--model-profile', type=_json_value, help='Validated local model profile JSON; interactive UI: /profile')
-        p.add_argument("--json", action="store_true", help="Print full machine-readable report instead of a summary")
+        output = p.add_mutually_exclusive_group()
+        output.add_argument("--json", action="store_true", help="Print full machine-readable report instead of a summary")
+        output.add_argument("--jsonl", action="store_true", help="Stream task events and the final report as JSON lines")
+        p.add_argument("--permissions", choices=MODES, default="auto", help="Operator policy for task-agent batches")
+        p.add_argument("--no-project-instructions", action="store_true", help="Skip the Unreal project's AGENTS.md")
         p.add_argument("--read-only", action="store_true", help="Forbid any mutation or save in the generated plan")
         p.add_argument("--verify-json", help="Read-only verification document for tasks without automatic read-back")
         p.add_argument("--max-corrections", type=int, default=2, choices=range(3))
@@ -148,6 +170,7 @@ def make_parser() -> argparse.ArgumentParser:
         if name in {"ask", "chat"}:
             p.add_argument("--session", help="Task ID providing context for a new request")
     p = command("tasks"); p.add_argument("--task-id"); p.add_argument("--json", action="store_true")
+    p = command("pause"); p.add_argument("task_id", help="Request a pause at the next safe task boundary")
     p = command("diagnose"); p.add_argument("--task-id")
     p = command("memory")
     p.add_argument("--query", default=""); p.add_argument("--task-id")
@@ -189,10 +212,36 @@ def _confirm_high_risk(summary: dict[str, Any]) -> bool:
         return False
 
 
+def _proposal_text(proposal):
+    lines = ["Пакет " + proposal["batch_id"][:12]]
+    for command in proposal["commands"]:
+        prefix = "Изменение" if command["id"] in proposal["write_ids"] else "Чтение"
+        lines.append(prefix + " · " + json.dumps(command, ensure_ascii=False))
+    lines.extend("Проверка · " + c["description"] for c in proposal["criteria"])
+    return "\n".join(lines)
+
+
+def _confirm_batch(proposal):
+    print(_proposal_text(proposal), file=sys.stderr)
+    try:
+        return input("Выполнить этот пакет? [да/Нет] ").strip().casefold() in {"да", "д", "yes", "y"}
+    except EOFError:
+        return False
+
+
 def _human_summary(result: dict[str, Any]) -> str:
     runtime = result.get("result", result)
     lines = []
-    if result.get("success"):
+    if result.get("question"):
+        lines.append(result["question"])
+        lines.append("Ответить: /answer " + result["task_id"] + " ВАШ ОТВЕТ")
+    elif result.get("phase") == "paused":
+        lines.append("Задача приостановлена. Продолжить: /resume " + result["task_id"])
+    elif result.get("proposal"):
+        lines.append("Ожидает подтверждения." if result["phase"] == "approval_required" else "Пакет отклонён.")
+        lines.append(_proposal_text(result["proposal"]))
+        lines.append("Для повторного осмотра и согласования используйте /resume " + result["task_id"])
+    elif result.get("success"):
         lines.append("Preview ready; no mutation executed." if result.get("phase") == "preview" else "Success: Unreal state read." if result.get("read_only") else
                      "Success: execution and read-back completed." if result.get("phase") == "verify" else "Success: execution completed.")
         if result.get("phase") == "preview":
@@ -208,6 +257,17 @@ def _human_summary(result: dict[str, Any]) -> str:
                 error = runtime["errors"][0].get("message")
         if error:
             lines.append(str(error))
+        for check in result.get("latest_acceptance", []):
+            if not check.get("success") and check.get("error"):
+                lines.append(check["error"])
+                failed_step = check.get("failed_step")
+                if failed_step:
+                    expected = failed_step.get("expected", failed_step.get("minimum"))
+                    threshold = {"gte": "at least ", "lte": "at most "}.get(failed_step.get("operator"), "")
+                    lines.append("Observed {}. Expected {}{}.".format(
+                        json.dumps(failed_step.get("actual"), ensure_ascii=False),
+                        threshold,
+                        json.dumps(expected, ensure_ascii=False)))
         if result.get("execution_succeeded"):
             lines.append("Changes executed, but verification is incomplete or failed.")
     for command in runtime.get("commands", []):
@@ -245,11 +305,16 @@ def _human_summary(result: dict[str, Any]) -> str:
 
 
 def _chat(args, agent, verification):
+    from .task_history import format_tasks, show_task, resolve_task_id
+    from .session_control import request_pause
     session = args.session
-    print("Harness chat. Type a prompt; /new clears context, /tasks lists tasks, /resume ID continues one, /exit quits.")
+    mode = "read-only" if args.read_only else args.permissions
+    help_text = ("/tasks · /show [ID] · /continue ID · /new · /plan TASK · /permissions [MODE] · "
+                 "/resume ID · /answer ID TEXT · /pause ID · /exit")
+    print("Harness chat. " + help_text)
     while True:
         try:
-            task = input("harness> ").strip()
+            task = input(f"harness [{mode}]> ").strip()
         except (EOFError, KeyboardInterrupt):
             print("Chat closed.")
             return 0
@@ -261,24 +326,51 @@ def _chat(args, agent, verification):
             session = None
             print("Next prompt starts a new task.")
             continue
-        if task == "/tasks":
-            print(json.dumps(list_tasks(args.project), ensure_ascii=False, indent=2))
+        verb, _, value = task.partition(" ")
+        value = value.strip()
+        try:
+            if verb == "/tasks":
+                print(format_tasks(list_tasks(args.project), active=session))
+                continue
+            if verb == "/show":
+                print(show_task(args.project, value or session))
+                continue
+            if verb == "/permissions":
+                if value:
+                    if value not in MODES or ((args.read_only or args.permissions == "read-only") and value != "read-only"):
+                        raise ValueError("Invalid mode or read-only chat")
+                    mode = value
+                print(mode)
+                continue
+            if verb in {"/continue", "/pause"} and value:
+                identifier = resolve_task_id(args.project, value)
+                if verb == "/continue":
+                    session = identifier
+                    print("Context · " + session)
+                else:
+                    print(request_pause(args.project, identifier)["status"])
+                continue
+            if task.startswith("/") and (verb not in {"/resume", "/answer", "/plan"} or not value
+                                         or (verb == "/answer" and len(value.split(None, 1)) != 2)):
+                print(help_text)
+                continue
+        except (ValueError, OSError, RuntimeError) as exc:
+            print(str(exc))
             continue
-        if task.startswith("/") and not task.startswith("/resume "):
-            print("Unknown chat command. Use /new, /tasks, /resume ID or /exit.")
-            continue
-        project, checks = inspect_project(args.project)
+        project, checks = inspect_project(args.project, allow_runtime_drift=True)
         if any(check["status"] == "fail" for check in checks):
             print(summarize({"success": False, "project": str(project), "checks": checks, "offline": True}))
             continue
         try:
-            if task.startswith("/resume "):
-                task_id = task.removeprefix("/resume ").strip()
+            agent.permissions = "plan" if verb == "/plan" and mode != "read-only" else mode
+            if verb in ("/resume", "/answer"):
+                parts = task.split(maxsplit=2)
+                task_id = resolve_task_id(args.project, parts[1])
                 if args.read_only and not load_task(args.project, task_id)["read_only"]:
                     raise ValueError("Read-only chat cannot resume a task that permits mutations")
-                result = agent.resume(task_id)
+                result = agent.resume(task_id, answer=parts[2] if parts[0] == "/answer" and len(parts) == 3 else None)
             else:
-                result = agent.run(task, read_only=args.read_only, verify=verification, session=session)
+                result = agent.run(value if verb == "/plan" else task, read_only=args.read_only, verify=verification, session=session)
         except KeyboardInterrupt:
             print("Task interrupted. Review its checkpoint and pending request before continuing.")
             return 130
@@ -325,7 +417,8 @@ def _confirm_actor_deletion(actor):
         return False
 
 
-def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., Any] = FileExecutionTransport, result_callback=None, progress_callback=None) -> int:
+def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., Any] = FileExecutionTransport,
+         result_callback=None, progress_callback=None, result_formatter=None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments or arguments[0] == "start":
         from .interactive import launch
@@ -346,6 +439,10 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             for key, flag, value in [('timeout', '--llm-timeout', args.llm_timeout), ('max_corrections', '--max-corrections', args.max_corrections)]:
                 if flag in explicit:
                     args.model_profile[key] = value
+        if args.command == "pause":
+            from .session_control import request_pause
+            print(json.dumps(request_pause(args.project, args.task_id)))
+            return 0
         if args.command == "models":
             models = list_models(endpoint=args.endpoint, api_key=args.api_key, timeout=args.timeout)
             print(json.dumps({"models": models}, ensure_ascii=False) if args.json else "\n".join(models) or "No models listed by server")
@@ -382,8 +479,10 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
         if args.command in {"ask", "resume", "chat"}:
             if getattr(args, "preview", False):
                 args.single_pass = True
-            if args.command == "chat" and (args.single_pass or args.json):
+            if args.command == "chat" and (args.single_pass or args.json or args.jsonl):
                 raise ValueError("Interactive chat requires the task agent and human-readable output")
+            if args.single_pass and (args.permissions != "auto" or args.jsonl):
+                raise ValueError("--permissions and --jsonl require the task agent")
             if args.command == "resume" and (args.single_pass or args.read_only or args.verify_json):
                 raise ValueError("Resume preserves stored settings; --single-pass, --read-only and --verify-json cannot override them")
             if args.command == "ask" and args.single_pass and args.session:
@@ -391,20 +490,35 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             if args.single_pass and args.hooks:
                 raise ValueError("--hooks requires the task agent")
             hooks = Hooks.from_file(args.hooks) if args.hooks else None
-            project, checks = inspect_project(args.project)
+            project, checks = inspect_project(args.project, allow_runtime_drift=True)
             if any(check["status"] == "fail" for check in checks):
                 report = {"success": False, "phase": "preflight", "project": str(project), "checks": checks, "offline": True}
-                print(json.dumps(report, ensure_ascii=False) if args.json else summarize(report))
+                if args.jsonl:
+                    print(json.dumps({"kind": "task_result", "report": report}, ensure_ascii=False))
+                else:
+                    print(json.dumps(report, ensure_ascii=False) if args.json else summarize(report))
                 return 1
             transport = transport_factory(project, timeout=args.timeout)
             planner = OpenAICompatiblePlanner(endpoint=args.endpoint, model=args.model, api_key=args.api_key, timeout=args.llm_timeout, max_corrections=args.max_corrections, profile=args.model_profile)
             verification = json.loads(Path(args.verify_json).read_text(encoding="utf-8-sig")) if args.verify_json else None
+            if args.jsonl:
+                def progress_callback(event):
+                    public = {key: value for key, value in event.items() if key not in {"payload", "response", "raw"}}
+                    print(json.dumps(public, ensure_ascii=False), flush=True)
+            approve = _confirm_batch if not (args.json or args.jsonl) and sys.stdin.isatty() else None
+            if getattr(args, "approve_batch", None) is not None:
+                from .permissions import approve_once
+                if args.permissions not in {"auto", "review"}:
+                    raise ValueError("--approve-batch requires review permissions")
+                args.permissions = "review"
+                approve = approve_once(load_task(project, args.task_id), args.approve_batch)
             agent = AgentRun(transport, planner) if args.single_pass else TaskAgent(transport, planner,
+                    permissions=args.permissions, approve=approve, project_instructions=not args.no_project_instructions,
                     max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout, hooks=hooks, progress_callback=progress_callback)
             if args.command == "chat":
                 return _chat(args, agent, verification)
             if args.command == "resume":
-                result = agent.resume(args.task_id)
+                result = agent.resume(args.task_id, answer=args.answer)
             elif args.session:
                 result = agent.run(args.task, read_only=args.read_only, verify=verification, session=args.session)
             else:
@@ -420,7 +534,13 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                     result = agent.run(args.task, read_only=args.read_only, verify=verification)
             if result_callback:
                 result_callback(result)
-            print(json.dumps(result, ensure_ascii=False, sort_keys=True) if args.json else _human_summary(result))
+            public_result = redact(result, (getattr(planner, "api_key", None), args.api_key))
+            if args.jsonl:
+                print(json.dumps({"kind": "task_result", "report": public_result}, ensure_ascii=False), flush=True)
+            else:
+                print(json.dumps(public_result, ensure_ascii=False, sort_keys=True) if args.json else (result_formatter or _human_summary)(public_result))
+            if result.get("phase") in {"approval_required", "clarification", "paused"}:
+                return 3
             return 0 if result.get("success") else 1
         project = Path(args.project).expanduser()
         if project.suffix.lower() == ".uproject":
@@ -440,8 +560,13 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
         print(_human_summary(result), file=sys.stderr)
         return 0 if result.get("success", False) else 1
     except (ValueError, OSError, TypeError, RuntimeError) as exc:
+        if 'args' in locals() and getattr(args, "jsonl", False):
+            report = {"success": False, "phase": "configuration_or_transport", "error": str(exc)}
+            print(json.dumps({"kind": "task_result", "report": redact(report, (args.api_key,))}, ensure_ascii=False))
+            return 2
         if 'args' in locals() and getattr(args, "json", False):
-            print(json.dumps({"success": False, "phase": "configuration_or_transport", "error": str(exc)}, ensure_ascii=False))
+            print(json.dumps({"success": False, "phase": "configuration_or_transport",
+                              "error": redact(str(exc), (getattr(args, "api_key", None),))}, ensure_ascii=False))
             return 2
         print("error: {}".format(exc), file=sys.stderr)
         return 2

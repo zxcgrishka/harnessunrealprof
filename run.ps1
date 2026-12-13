@@ -8,11 +8,16 @@ param(
     [string]$Session,
     [string]$Hooks,
     [string]$ResumeTask,
+    [string]$Answer,
+    [string]$ApproveBatch,
+    [ValidateSet("auto", "review", "plan", "read-only")][string]$Permissions = "auto",
+    [switch]$NoProjectInstructions,
+    [switch]$Jsonl,
     [string]$Model,
     [string]$Endpoint,
     [string]$ApiKey,
     [ValidateRange(1, 2147483647)][int]$Timeout = 60,
-    [ValidateRange(1, 2147483647)][int]$ModelTimeout = 120,
+    [ValidateRange(1, 2147483647)][int]$ModelTimeout = 300,
     [switch]$NoInstall,
     [switch]$NoEditor,
     [switch]$EnableNativeMcp,
@@ -23,7 +28,7 @@ param(
     [ValidateRange(0, 2)][int]$MaxCorrections = 2,
     [ValidateRange(2, 30)][int]$MaxSteps = 8,
     [ValidateRange(1, 200)][int]$MaxCommands = 80,
-    [ValidateRange(1, 2147483647)][int]$TaskTimeout = 300,
+    [ValidateRange(1, 2147483647)][int]$TaskTimeout = 900,
     [switch]$SinglePass
 )
 
@@ -35,6 +40,14 @@ if (-not $Project -and $PSBoundParameters.Count -eq 0) {
     exit $interactiveExit
 }
 if (-not $Project) { throw "Pass -Project for advanced options, or run without arguments for interactive setup." }
+if (($Answer -or $ApproveBatch) -and -not $ResumeTask) { throw "-Answer and -ApproveBatch require -ResumeTask" }
+if ($Answer -and $ApproveBatch) { throw "Choose -Answer or -ApproveBatch" }
+if ($ApproveBatch -and $Permissions -notin @("auto", "review")) { throw "-ApproveBatch requires review permissions" }
+if ($Jsonl -and ($Json -or $Chat -or $SinglePass)) { throw "-Jsonl requires a task and cannot be combined with -Json, -Chat or -SinglePass" }
+if (($Jsonl -or $NoProjectInstructions -or $PSBoundParameters.ContainsKey("Permissions")) -and -not ($Prompt -or $ResumeTask -or $Chat)) {
+    throw "Task options require -Prompt, -ResumeTask or -Chat"
+}
+if ($SinglePass -and ($Permissions -ne "auto" -or $NoProjectInstructions)) { throw "Operator controls require the task agent" }
 if ($ResumeTask -and ($Chat -or $Prompt -or $Session -or $SinglePass -or $ReadOnly -or $VerifyJson)) {
     throw "-ResumeTask preserves saved settings and cannot be combined with -Prompt, -Session, -SinglePass, -ReadOnly or -VerifyJson"
 }
@@ -57,21 +70,29 @@ if (-not $env:PYTHONPATH) {
 }
 
 function Invoke-Python {
-    param([string[]]$Arguments)
+    param([string[]]$Arguments, [switch]$FinalCommand)
     Push-Location $repo
     try {
-        & $Python @Arguments
+        if (($Jsonl -or $Json) -and -not $FinalCommand) {
+            & $Python @Arguments | ForEach-Object { [Console]::Error.WriteLine($_) }
+        } else {
+            & $Python @Arguments
+        }
         $exitCode = $LASTEXITCODE
     } finally {
         Pop-Location
     }
+    if ($FinalCommand) { exit $exitCode }
     if ($exitCode -ne 0) {
         throw "Python command failed with exit code $exitCode"
     }
 }
 
-Write-Host "Project: $projectFile"
-Write-Host "Harness: $repo"
+function Write-HarnessStatus([string]$Message) {
+    if ($Jsonl -or $Json) { [Console]::Error.WriteLine($Message) } else { Write-Host $Message }
+}
+Write-HarnessStatus "Project: $projectFile"
+Write-HarnessStatus "Harness: $repo"
 
 if (-not $NoInstall) {
     $installArgs = @(
@@ -80,12 +101,12 @@ if (-not $NoInstall) {
         "--enable-plugins"
     )
     if ($EnableNativeMcp) { $installArgs += "--enable-native-mcp" }
-    Write-Host "Installing harness files and required plugins..."
+    Write-HarnessStatus "Installing harness files and required plugins..."
     Invoke-Python $installArgs
 }
 
 if (-not $SkipValidation) {
-    Write-Host "Validating installation..."
+    Write-HarnessStatus "Validating installation..."
     Invoke-Python @((Join-Path $repo "scripts/validate_install.py"), $projectRoot)
 }
 
@@ -101,9 +122,9 @@ if (-not $NoEditor) {
     if (-not $EditorPath -or -not (Test-Path $EditorPath)) {
         throw "UnrealEditor.exe not found. Pass -EditorPath or set UNREAL_EDITOR."
     }
-    Write-Host "Starting Unreal Editor..."
+    Write-HarnessStatus "Starting Unreal Editor..."
     Start-Process -FilePath $EditorPath -ArgumentList @('"' + $projectFile + '"') | Out-Null
-    Write-Host "Waiting for Unreal Editor and Python watcher (up to $Timeout seconds)..."
+    Write-HarnessStatus "Waiting for Unreal Editor and Python watcher (up to $Timeout seconds)..."
     Invoke-Python @("-m", "unreal_harness", "capabilities", "--project", $projectFile, "--timeout", ([string]$Timeout))
 }
 
@@ -114,6 +135,8 @@ if ($Prompt -or $ResumeTask -or $Chat) {
         if ($Session) { $cliArgs += @("--session", $Session) }
     } elseif ($ResumeTask) {
         $cliArgs += @("resume", "--project", $projectFile, "--timeout", ([string]$Timeout), $ResumeTask)
+        if ($Answer) { $cliArgs += @("--answer", $Answer) }
+        if ($ApproveBatch) { $cliArgs += @("--approve-batch", $ApproveBatch) }
     } else {
         $cliArgs += @("ask", "--project", $projectFile, "--timeout", ([string]$Timeout), $Prompt)
         if ($Session) { $cliArgs += @("--session", $Session) }
@@ -124,6 +147,9 @@ if ($Prompt -or $ResumeTask -or $Chat) {
     if ($ApiKey) { $cliArgs += @("--api-key", $ApiKey) }
     if ($ReadOnly) { $cliArgs += "--read-only" }
     if ($Json) { $cliArgs += "--json" }
+    if ($Jsonl) { $cliArgs += "--jsonl" }
+    if ($NoProjectInstructions) { $cliArgs += "--no-project-instructions" }
+    $cliArgs += @("--permissions", $Permissions.ToLowerInvariant())
     if ($VerifyJson) { $cliArgs += @("--verify-json", $VerifyJson) }
     $cliArgs += @("--max-corrections", ([string]$MaxCorrections))
     $cliArgs += @("--llm-timeout", ([string]$ModelTimeout))
@@ -133,5 +159,5 @@ if ($Prompt -or $ResumeTask -or $Chat) {
     $cliArgs += @("capabilities", "--project", $projectFile, "--timeout", ([string]$Timeout))
 }
 
-Write-Host "Running harness CLI..."
-Invoke-Python $cliArgs
+Write-HarnessStatus "Running harness CLI..."
+Invoke-Python $cliArgs -FinalCommand

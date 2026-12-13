@@ -52,6 +52,27 @@ class ChatTests(unittest.TestCase):
             self.assertIn("cannot resume", output)
             self.assertEqual(planner.contexts, [])
 
+    def test_chat_plan_and_history_do_not_implicitly_apply(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            world = World(root)
+            planner = Planner([RESEARCH, CREATE])
+            code, output = self.chat(root, world, planner, ["/plan create /Game/Target", "/show", "/tasks",
+                                                            "/permissions", "/answer abc", "/exit"])
+            self.assertEqual(code, 0)
+            self.assertIn("auto", output)
+            self.assertIn("Ожидает подтверждения", output)
+            self.assertEqual(world.folders, {"/Game"})
+            self.assertEqual(len(planner.contexts), 2)
+
+    def test_chat_cannot_relax_launch_read_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            code, output = self.chat(root, World(root), Planner([]), ["/permissions auto", "/exit"],
+                                     "--permissions", "read-only")
+            self.assertEqual(code, 0)
+            self.assertIn("read-only chat", output)
+
     def test_eof_closes_without_a_model_request(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

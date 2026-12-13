@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from scripts import install
 from unreal_harness.cli import main, make_parser, _human_summary
-from unreal_harness.health import diagnose
+from unreal_harness.health import diagnose, summarize
 from unreal_harness.providers import list_models, ProviderError
 
 
@@ -71,6 +71,101 @@ class HealthTests(unittest.TestCase):
             report = diagnose(project, model="test", transport_factory=forbidden, models_loader=lambda **kwargs: ["test"])
             self.assertFalse(report["success"])
             self.assertEqual(original, (root / "Content/Python/actions.json").read_bytes())
+
+    def pending_request(self, root):
+        document = {"run_id": "pending-test", "commands": [{"id": "create", "action": "content.create_folder",
+                                                              "arguments": {"path": "/Game/DiagnosticTest"}}]}
+        (root / "Content/Python/harness.pending.json").write_text(json.dumps(document), encoding="utf-8")
+        return document
+
+    def test_pending_published_mutation_without_result_stays_unknown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = self.install_project(root)
+            document = self.pending_request(root)
+            actions = root / "Content/Python/actions.json"
+            actions.write_text(json.dumps(document), encoding="utf-8")
+            before = actions.read_bytes()
+            report = diagnose(project, offline=True)
+            check = next(c for c in report["checks"] if c["name"] == "pending")
+            self.assertFalse(report["success"])
+            self.assertEqual(check["publication"], "published")
+            self.assertEqual(check["execution_status"], "unknown")
+            self.assertTrue(check["may_mutate"])
+            self.assertEqual(check["run_id"], document["run_id"])
+            self.assertIn(str(actions), summarize(report))
+            self.assertEqual(actions.read_bytes(), before)
+
+    def test_pending_without_matching_mailbox_does_not_claim_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = self.install_project(root)
+            self.pending_request(root)
+            actions = root / "Content/Python/actions.json"
+            actions.unlink()
+            check = next(c for c in diagnose(project, offline=True)["checks"] if c["name"] == "pending")
+            self.assertEqual(check["publication"], "unconfirmed")
+            self.assertEqual(check["execution_status"], "unknown")
+            self.assertFalse(actions.exists())
+
+    def test_late_response_is_reported_without_consuming_pending_or_probing_editor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = self.install_project(root)
+            document = self.pending_request(root)
+            result_path = root / "Content/Python/result.json"
+            result_path.write_text(json.dumps({"run_id": document["run_id"], "success": True,
+                                               "commands": [{"id": "create", "success": True}]}), encoding="utf-8")
+            before = {p: p.read_bytes() for p in (root / "Content/Python").glob("*.json")}
+            def forbidden(*args, **kwargs):
+                self.fail("doctor consumed a pending request")
+            report = diagnose(project, model="test", transport_factory=forbidden, models_loader=lambda **kwargs: ["test"])
+            check = next(c for c in report["checks"] if c["name"] == "pending")
+            self.assertEqual(check["status"], "warning")
+            self.assertEqual(check["execution_status"], "confirmed_success")
+            self.assertEqual(check["evidence_path"], str(result_path))
+            self.assertEqual(next(c for c in report["checks"] if c["name"] == "editor")["status"], "skipped")
+            self.assertEqual(before, {p: p.read_bytes() for p in (root / "Content/Python").glob("*.json")})
+
+    def test_pending_finds_confirmed_failure_in_archive_and_rejects_incomplete_mailbox(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = self.install_project(root)
+            document = self.pending_request(root)
+            (root / "Content/Python/result.json").write_text(json.dumps({"run_id": document["run_id"],
+                                                                         "success": True, "commands": []}), encoding="utf-8")
+            archive = root / "Saved/HarnessAudit/completed.json"
+            archive.parent.mkdir(parents=True)
+            archive.write_text(json.dumps({"submitted_document": document, "result": {
+                "run_id": document["run_id"], "success": False, "commands": [{"id": "create", "success": False}],
+                "changed_objects": ["/Game/DiagnosticTest"]}}), encoding="utf-8")
+            check = next(c for c in diagnose(project, offline=True)["checks"] if c["name"] == "pending")
+            self.assertEqual(check["execution_status"], "confirmed_failure")
+            self.assertEqual(check["evidence_path"], str(archive))
+            self.assertEqual(check["audit_paths"], [str(archive)])
+            self.assertEqual(check["changed_objects"], ["/Game/DiagnosticTest"])
+
+    def test_invalid_pending_document_cannot_be_confirmed_by_matching_run_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = self.install_project(root)
+            (root / "Content/Python/harness.pending.json").write_text('{"run_id":"invalid"}', encoding="utf-8")
+            (root / "Content/Python/result.json").write_text('{"run_id":"invalid","success":true,"commands":[]}', encoding="utf-8")
+            check = next(c for c in diagnose(project, offline=True)["checks"] if c["name"] == "pending")
+            self.assertEqual(check["status"], "fail")
+            self.assertIn("Invalid pending request", check["message"])
+
+    def test_live_probe_timeout_includes_its_new_pending_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = self.install_project(root)
+            report = diagnose(project, model="test", timeout=0.01, models_loader=lambda **kwargs: ["test"])
+            check = next(c for c in report["checks"] if c["name"] == "pending")
+            pending = json.loads((root / "Content/Python/harness.pending.json").read_text(encoding="utf-8"))
+            self.assertEqual(check["run_id"], pending["run_id"])
+            self.assertEqual(check["publication"], "published")
+            self.assertEqual(check["execution_status"], "unknown")
+            self.assertFalse(check["may_mutate"])
 
     def test_models_uses_get_and_auth_without_generation(self):
         requests = []

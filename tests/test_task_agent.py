@@ -78,6 +78,79 @@ class World:
 
 
 class TaskAgentTests(unittest.TestCase):
+    def test_criteria_can_request_new_reads_but_cannot_edit_or_repeat_them(self):
+        detail = command("content.list", {"path": "/Game/Target"}, "detail")
+
+        class InspectingPlanner(Planner):
+            def __init__(self, probe, repeat=False):
+                super().__init__([RESEARCH, CREATE, FINISH])
+                self.probe, self.repeat = probe, repeat
+
+            def prepare_task(self, task, context):
+                if self.repeat or not any(entry["phase"] == "criteria_inspection" for entry in context["history"]):
+                    return {"status": "inspect", "goal": task, "criteria": [], "inspection": [self.probe]}
+                return super().prepare_task(task, context)
+
+        for probe, repeat, succeeds in [(detail, False, True), (detail, True, False),
+                                        (CREATE["commands"][0], False, False)]:
+            with self.subTest(probe=probe, repeat=repeat):
+                world = World()
+                result = TaskAgent(world, InspectingPlanner(probe, repeat)).run("create folder")
+                self.assertEqual(result["success"], succeeds, result)
+                actual = [c for d in world.documents if not d.get("dry_run") for c in d["commands"]]
+                self.assertEqual(actual.count(detail), int(probe == detail))
+                self.assertEqual("/Game/Target" in world.folders, succeeds)
+                if succeeds:
+                    self.assertLess(actual.index(detail), actual.index(CREATE["commands"][0]))
+
+    def test_play_acceptance_is_run_after_changes_and_gates_success(self):
+        play = command("gameplay.verify_startup", {
+            "world": "/Game/Arena.Arena", "game_mode": "/Script/Engine.GameMode",
+            "pawn": "/Script/Engine.DefaultPawn"}, "play")
+        criteria = CRITERIA + [{"id": "startup", "description": "Mode starts in Play", "command": play,
+                               "path": "game_mode", "operator": "equals", "value": "/Script/Engine.GameMode"}]
+
+        test = self
+
+        class PlayWorld(World):
+            def submit(self, document, **kwargs):
+                result = super().submit(document, **kwargs)
+                for item in result["commands"]:
+                    if item["action"] == "system.capabilities":
+                        item["data"]["actions"].append(play["action"])
+                    elif item["action"] == play["action"]:
+                        test.assertEqual("/Game/Target" in self.folders, self.expects_edit)
+                        item["data"] = {"game_mode": "/Script/Engine.GameMode"}
+                        if not self.play_passes:
+                            item.update(success=False, error="Play assertion failed", error_code="play_assertion_failed")
+                            result["success"] = False
+                return result
+
+        for passed in (True, False):
+            with self.subTest(passed=passed):
+                world = PlayWorld()
+                world.play_passes = passed
+                world.expects_edit = True
+                result = TaskAgent(world, Planner([RESEARCH, CREATE, FINISH], criteria), max_steps=3).run("create folder")
+                self.assertEqual(result["success"], passed, result)
+                submissions = [d for d in world.documents if any(c["action"] == play["action"] for c in d["commands"])]
+                self.assertEqual([d["commands"] for d in submissions], [[play]])
+
+        world = PlayWorld()
+        world.play_passes = True
+        world.expects_edit = False
+        planner = Planner([RESEARCH], criteria[1:])
+        result = TaskAgent(world, planner, max_steps=2).run("Проверь в Play, что режим запускается")
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["changed_objects"], [])
+        self.assertEqual(len(planner.contexts), 1)
+        self.assertTrue(planner.preparation_context["play_only"])
+
+        world = PlayWorld()
+        result = TaskAgent(world, Planner([])).run("Проверь в Play, что режим запускается", read_only=True)
+        self.assertEqual(result["phase"], "unsupported")
+        self.assertEqual(len(world.documents), 1)
+
     def test_research_precedes_frozen_criteria_and_mutation(self):
         world = World()
         planner = Planner([RESEARCH, CREATE, FINISH])

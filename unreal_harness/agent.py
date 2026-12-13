@@ -7,9 +7,9 @@ import copy
 import uuid
 from .control import derive_state
 from .execution import FileExecutionTransport, UnrealExecutionError
-from .action_contract import validate_document, describe_contract, is_mutating, expand_document_recipes
+from .action_contract import validate_document, is_mutating, expand_document_recipes
 from .verification import build_verification, evaluate_verification
-from .compatibility import validate_runtime
+from .compatibility import runtime_catalog, validate_runtime_commands
 from .policy import authorize, read_catalog, infer_read_only
 
 Planner = Callable[[str, Dict[str, Any]], Dict[str, Any]]
@@ -27,6 +27,7 @@ class AgentRun:
     def run(self, task: str, *, verify: Optional[Dict[str, Any]] = None, read_only: bool = False, preview=False, approve=None) -> Dict[str, Any]:
         read_only = read_only or infer_read_only(task)
         self._events, self._available_actions, self._read_only = [], None, read_only
+        self._runtime_schemas = None
         session = getattr(self.transport, "session", nullcontext)
         with session():
             result = self._run(task, verify=verify, read_only=read_only, preview=preview, approve=approve)
@@ -41,16 +42,17 @@ class AgentRun:
         if not isinstance(commands, list) or not commands or not isinstance(commands[0], dict) or not isinstance(commands[0].get("data"), dict):
             return {"success": False, "phase": "capabilities", "error": "Invalid capabilities response", "result": capabilities}
         data = commands[0]["data"]
-        try:
-            validate_runtime(data)
-        except ValueError as exc:
-            return {"success": False, "phase": "capabilities", "error": str(exc), "result": capabilities}
         actions = data.get("actions")
         if actions is not None and (not isinstance(actions, list) or any(not isinstance(action, str) and not (isinstance(action, dict) and isinstance(action.get("name"), str)) for action in actions)):
             return {"success": False, "phase": "capabilities", "error": "Invalid action catalog", "result": capabilities}
         if actions == []:
             return {"success": False, "phase": "capabilities", "error": "Unreal advertised no actions", "result": capabilities}
-        catalog = describe_contract([action if isinstance(action, str) else action["name"] for action in actions] if actions is not None else None)
+        names = [action if isinstance(action, str) else action['name'] for action in actions] if actions is not None else None
+        try:
+            catalog, self._runtime_schemas = runtime_catalog(data, names, lambda: self._submit(
+                self._batch('describe', 'system.describe_actions')))
+        except ValueError as exc:
+            return {"success": False, "phase": "capabilities", "error": str(exc), "result": capabilities}
         catalog = [meta for meta in catalog if meta['name'] != 'level.delete_actor']
         if data.get("graph_bridge_available") is False:
             catalog = [meta for meta in catalog if not meta["name"].startswith(("blueprint.graph.", "graph."))]
@@ -71,6 +73,7 @@ class AgentRun:
         try:
             plan = validate_document(plan, planner=True)
             plan = authorize(plan, {m['name'] for m in catalog}, read_only=read_only)
+            validate_runtime_commands(plan['commands'], self._runtime_schemas)
             if read_only and (any(is_mutating(c) for c in plan["commands"]) or plan.get("recipes")):
                 raise ValueError("Read-only mode forbids mutations, recipes and save commands")
             if verify is not None:
@@ -81,6 +84,7 @@ class AgentRun:
                     raise ValueError("Explicit verification must not be empty")
                 if any(is_mutating(c) for c in verify["commands"]):
                     raise ValueError("Verification must contain read-only actions only")
+                validate_runtime_commands(verify['commands'], self._runtime_schemas)
             available = data.get("actions")
             if isinstance(available, list) and available:
                 names = {a if isinstance(a, str) else a.get("name") for a in available}
@@ -213,6 +217,11 @@ class AgentRun:
 
     def _submit(self, document):
         document = authorize(document, self._available_actions, read_only=self._read_only)
+        try:
+            validate_runtime_commands(document['commands'], self._runtime_schemas)
+        except ValueError as exc:
+            return {'success': False, 'error': str(exc),
+                    'errors': [{'code': 'runtime_schema_mismatch', 'message': str(exc)}]}
         document = dict(document, run_id=document.get('run_id') or uuid.uuid4().hex)
         self._events.append({'kind': 'unreal_request', 'document': copy.deepcopy(document)})
         try:

@@ -4,6 +4,7 @@ from io import BytesIO
 from unittest.mock import patch
 from urllib.error import HTTPError
 
+from unreal_harness.action_contract import describe_contract
 from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError
 
 
@@ -37,6 +38,19 @@ class ProviderContractTests(unittest.TestCase):
             },
             ["level.spawn_actor", "project.save"],
         )
+
+    def test_plan_correction_keeps_negotiated_argument_schema(self):
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model='test')
+        catalog = describe_contract(['level.inspect'])
+        del catalog[0]['arguments_schema']['properties']['tag']
+        first = {'commands': [{'id': 'read', 'action': 'level.inspect', 'arguments': {'tag': 'Old'}}]}
+        corrected = {'commands': [{'id': 'read', 'action': 'level.inspect', 'arguments': {'query': 'Old'}}]}
+        responses = [{'choices': [{'message': {'content': json.dumps(plan)}}]} for plan in (first, corrected)]
+        with patch.object(planner, '_request', side_effect=responses) as request:
+            self.assertEqual(planner('Inspect actor', {'action_catalog': catalog}), corrected)
+        feedback = json.loads(request.call_args_list[-1].args[0]['messages'][-1]['content'])
+        self.assertIn('unknown field tag', feedback['validation_error'])
+        self.assertNotIn('tag', feedback['action_schemas'][0]['arguments_schema']['properties'])
 
     def test_unknown_action_is_rejected(self):
         with self.assertRaisesRegex(ProviderError, "unsupported action"):
