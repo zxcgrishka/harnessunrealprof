@@ -80,7 +80,7 @@ class HealthTests(unittest.TestCase):
 
     def test_pending_published_mutation_without_result_stays_unknown(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             project = self.install_project(root)
             document = self.pending_request(root)
             actions = root / "Content/Python/actions.json"
@@ -110,7 +110,7 @@ class HealthTests(unittest.TestCase):
 
     def test_late_response_is_reported_without_consuming_pending_or_probing_editor(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             project = self.install_project(root)
             document = self.pending_request(root)
             result_path = root / "Content/Python/result.json"
@@ -129,7 +129,7 @@ class HealthTests(unittest.TestCase):
 
     def test_pending_finds_confirmed_failure_in_archive_and_rejects_incomplete_mailbox(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             project = self.install_project(root)
             document = self.pending_request(root)
             (root / "Content/Python/result.json").write_text(json.dumps({"run_id": document["run_id"],
