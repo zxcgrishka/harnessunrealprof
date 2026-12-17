@@ -25,7 +25,7 @@ def main():
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
     with tempfile.TemporaryDirectory(prefix="harness-distribution-") as temporary:
-        workspace = Path(temporary)
+        workspace = Path(temporary).resolve()
         with tarfile.open(sources[0]) as archive:
             for member in archive.getmembers():
                 target = (workspace / member.name).resolve()
@@ -47,7 +47,7 @@ def main():
         run([python, "-m", "pip", "install", "--no-index", "--no-deps", wheels[0]], workspace, env)
         run([python, "-I", "-c",
              "import unreal_harness; from pathlib import Path; import sys; "
-             "assert Path(sys.prefix) in Path(unreal_harness.__file__).resolve().parents; "
+             "assert Path(sys.prefix).resolve() in Path(unreal_harness.__file__).resolve().parents; "
              "print(unreal_harness.__file__)"], workspace, env)
         run([console, "--help"], workspace, env)
         for command in ("start", "chat", "ask", "resume", "doctor"):
