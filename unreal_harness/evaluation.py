@@ -28,8 +28,14 @@ def load_suite(path):
             raise ValueError("Cases require a task string and a boolean read_only mode")
         if type(case.get('inject_known_failure', False)) is not bool:
             raise ValueError('inject_known_failure must be boolean')
-        if case.get("expected", "success") not in {"success", "unsupported"}:
+        if case.get("expected", "success") not in ("success", "unsupported"):
             raise ValueError("Case expected must be success or unsupported")
+        if type(case.get("reopen", False)) is not bool:
+            raise ValueError("Case reopen must be boolean")
+        if case.get("reopen") and case.get("expected") == "unsupported":
+            raise ValueError("Unsupported cases cannot request reopen checks")
+        if case.get("inject_known_failure") and (case.get("read_only") or case.get("expected") == "unsupported"):
+            raise ValueError("Failure injection requires a case that permits mutations")
         concrete = render(case, "/Game/HarnessAgentEvals/Validation")
         if concrete.get("setup"):
             validate_document(concrete["setup"])

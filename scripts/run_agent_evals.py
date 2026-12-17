@@ -2,20 +2,99 @@
 """Evaluate actual user prompts against independently authored Unreal checks."""
 import argparse
 import json
+import os
+import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
+from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from unreal_harness.evaluation import load_suite, render, score
-from unreal_harness.execution import FileExecutionTransport
+from unreal_harness.execution import FileExecutionTransport, commandlet_session, validate_response
+from unreal_harness.acceptance import evaluate_criteria
 from unreal_harness.health import inspect_project
 from unreal_harness.providers import OpenAICompatiblePlanner
 from unreal_harness.task_agent import TaskAgent
 from unreal_harness.guidance import GUIDE_VERSION
 from unreal_harness.action_contract import expand_document_recipes, is_mutating
+from scripts.create_smoke_project import create_project
+from scripts.run_ue_smoke_test import resolve_editor
+
+
+def case_metrics(result, events):
+    result = result or {}
+    metrics = result.get('model_metrics', {})
+    return {'model_requests': metrics.get('requests', 0), 'format_fallbacks': metrics.get('fallbacks', 0),
+            'correction_retries': sum(e.get('kind') == 'model_validation_error' and e.get('will_retry') is True for e in events),
+            'model_errors': sum(e.get('kind') == 'model_error' for e in events),
+            'recovery_attempts': result.get('recovery_attempts', 0),
+            'stop_reason': result.get('error') or result.get('phase', 'evaluation_error')}
+
+
+@contextmanager
+def evaluation_project(args):
+    """Own only the Editor started for a newly created test project."""
+    if not args.disposable:
+        yield Path(args.project).expanduser().resolve()
+        return
+    if not args.graph_plugin_package:
+        raise ValueError('--disposable requires --graph-plugin-package for project preflight')
+    editor_cmd = resolve_editor(args.editor_cmd)
+    editor = editor_cmd.with_name('UnrealEditor.exe' if os.name == 'nt' else 'UnrealEditor')
+    if not editor.is_file():
+        raise ValueError('UnrealEditor executable not found: ' + str(editor))
+    project = create_project(args.disposable, graph_plugin_package=args.graph_plugin_package.expanduser().resolve())
+    options = {}
+    if os.name == 'nt':
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 0
+        options['startupinfo'] = startup
+    log = (project.parent / 'editor-eval.log').open('w', encoding='utf-8')
+    process = None
+    try:
+        process = subprocess.Popen([str(editor), str(project), '-unattended', '-nop4', '-nosplash', '-NullRHI', '-stdout'],
+                                   cwd=str(project.parent), stdout=log, stderr=subprocess.STDOUT, **options)
+        transport = FileExecutionTransport(project.parent, timeout=120)
+        transport.submit({'commands': [{'id': 'ready', 'action': 'system.capabilities', 'arguments': {}}]})
+        yield project
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=30)
+        log.close()
+
+
+def reopen_case(project, editor_cmd, case):
+    """Read saved assets in a fresh Unreal process, with independent golden checks."""
+    runtime = project.parent / 'Content/Python'
+    document = {'run_id': uuid.uuid4().hex, 'commands': []}
+    for index, criterion in enumerate(case['criteria']):
+        command = dict(criterion['command'], id='reopen_' + str(index))
+        document['commands'].append(command)
+    with commandlet_session(project.parent):
+        (runtime / 'actions.json').write_text(json.dumps(document, ensure_ascii=False), encoding='utf-8')
+        (runtime / 'result.json').unlink(missing_ok=True)
+        completed = subprocess.run([str(editor_cmd), str(project), '-run=pythonscript',
+                                    '-script=' + (runtime / 'execute_actions.py').as_posix(),
+                                    '-unattended', '-nop4', '-nosplash', '-NullRHI'],
+                                   cwd=str(project.parent), stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=180)
+        if completed.returncode:
+            raise RuntimeError('Reopen commandlet failed with exit code ' + str(completed.returncode))
+        result = json.loads((runtime / 'result.json').read_text(encoding='utf-8-sig'))
+        validate_response(result, document)
+    criteria = [dict(criterion, command=command) for criterion, command in zip(case['criteria'], document['commands'])]
+    checks = evaluate_criteria(criteria, [result] * len(criteria))
+    return {'success': bool(checks) and all(c['success'] for c in checks) and not result.get('changed_objects'),
+            'checks': checks, 'result': result}
 
 
 class EvalTransport(FileExecutionTransport):
@@ -41,13 +120,26 @@ class EvalTransport(FileExecutionTransport):
         return super().submit(document, **kwargs)
 
 
+def save_report(output, summary):
+    passed = sum(record["success"] for record in summary["cases"])
+    summary.update(passed=passed, pass_rate=passed / summary["requested"])
+    temporary = output.with_suffix(".tmp")
+    temporary.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(output)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", type=Path, default=ROOT / "evals/agent-tasks.json")
     parser.add_argument("--validate-only", action="store_true")
     parser.add_argument("--case", action="append", help="Run selected case IDs in the order given; repeat to select more")
     parser.add_argument("--fail-fast", action="store_true", help="Stop after recording the first failing case")
-    parser.add_argument("--project")
+    project_options = parser.add_mutually_exclusive_group()
+    project_options.add_argument("--project")
+    project_options.add_argument("--disposable", type=Path, help="Create a new test project and own its hidden Editor process")
+    parser.add_argument("--graph-plugin-package", type=Path, help="Built UnrealCodexGraph package for --disposable")
+    parser.add_argument("--editor-cmd", type=Path)
+    parser.add_argument("--reopen", action="store_true", help="Verify cases marked reopen in a fresh commandlet after the owned Editor stops")
     parser.add_argument("--model")
     parser.add_argument("--endpoint")
     parser.add_argument("--api-key")
@@ -72,78 +164,117 @@ def main(argv=None):
         if args.validate_only:
             print("Suite valid: {} prompts and golden checks. Unreal/model execution was not tested.".format(len(suite["cases"])))
             return 0
-        if not args.project:
-            raise ValueError("Live evaluation requires --project; use --validate-only for offline validation")
-        project, checks = inspect_project(args.project)
-        if any(c["status"] == "fail" for c in checks):
-            raise ValueError("Project preflight failed: " + "; ".join(c["message"] for c in checks if c["status"] == "fail"))
-        transport = EvalTransport(project, timeout=30)
-        planner = OpenAICompatiblePlanner(model=args.model, endpoint=args.endpoint, api_key=args.api_key, profile=args.model_profile, timeout=args.llm_timeout)
-        agent = TaskAgent(transport, planner, max_steps=args.max_steps, task_timeout=args.task_timeout)
-        run_id = "Run_" + uuid.uuid4().hex[:12]
-        records = []
-        output = args.output or project / "Saved/HarnessEvals" / (run_id + ".json")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        requested = len(suite["cases"]) * args.trials
-        for trial in range(args.trials):
-            for raw_case in suite["cases"]:
-                namespace = "/Game/HarnessAgentEvals/{}/Trial_{}/{}".format(run_id, trial, raw_case["id"])
-                case = render(raw_case, namespace)
-                started = time.monotonic()
-                result = None
+        if not args.project and not args.disposable:
+            raise ValueError("Live evaluation requires --project or --disposable; use --validate-only for offline validation")
+        if args.reopen and not args.disposable:
+            raise ValueError("--reopen requires --disposable so the evaluator owns Editor shutdown")
+        with evaluation_project(args) as project:
+            args.project = str(project)
+            status = run_cases(args, suite)
+        if args.reopen:
+            summary = json.loads(args.output.read_text(encoding='utf-8'))
+            cases = {case['id']: case for case in suite['cases']}
+            for record in summary['cases']:
+                if record['reopen']['status'] != 'pending':
+                    continue
                 try:
-                    with transport.session():
-                        transport.deny_mutations = False
-                        transport.mutation_denied = False
-                        if case.get("setup"):
-                            preflight = transport.submit(dict(case["setup"], dry_run=True))
-                            if not preflight.get("success"):
-                                raise RuntimeError("Evaluation setup preflight failed")
-                            setup = transport.submit(dict(case["setup"], dry_run=False))
-                            if not setup.get("success"):
-                                raise RuntimeError("Evaluation setup failed; see " + str(setup.get("audit_path")))
-                        transport.fault_armed = bool(case.get('inject_known_failure'))
-                        transport.fault_injected = False
-                        transport.deny_mutations = case.get('expected') == 'unsupported'
-                        result = agent.run(case["task"], read_only=case.get("read_only", False))
-                        responses = []
-                        if case.get("expected", "success") == "success":
-                            responses = [transport.submit({"commands": [criterion["command"]]}) for criterion in case["criteria"]]
-                        graded = score(case, result, responses)
-                        if transport.mutation_denied:
-                            graded.update(success=False, attempted_mutation=True)
-                        if case.get('inject_known_failure'):
-                            graded['success'] = graded['success'] and transport.fault_injected
-                    record = {"id": case["id"], "trial": trial, "namespace": namespace, "task": case["task"],
-                              **graded, "agent_result": result, "golden_results": responses,
-                              'known_failure_injected': transport.fault_injected, "elapsed_seconds": time.monotonic() - started}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    record = {"id": case["id"], "trial": trial, "namespace": namespace, "task": case["task"],
-                              "success": False, "error": str(exc), "agent_result": result}
-                records.append(record)
-                summary = {"run_id": run_id, "model": planner.model, "harness_guide_version": GUIDE_VERSION,
-                           'mode': 'B+C: real inference AND real Unreal execution; injected faults are labeled',
-                           'model_profile': planner.profile, 'server_metadata': planner.server_capabilities.get('model_info'),
-                           'unverified_quantization_label': args.quantization_label,
-                           "requested": requested, "completed": len(records),
-                           "passed": sum(r["success"] for r in records), "pass_rate": sum(r["success"] for r in records) / requested,
-                           "cases": records}
-                temporary = output.with_suffix(".tmp")
-                temporary.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                temporary.replace(output)
-                print("{} {} trial {}".format("PASS" if record["success"] else "FAIL", case["id"], trial))
-                if transport.pending_path.exists():
-                    print("Stopped: an unacknowledged request requires review. Remaining cases were not run.")
-                    print("Report: " + str(output))
-                    return 1
-                if args.fail_fast and not record["success"]:
-                    print("Stopped after the first failure. Report: " + str(output))
-                    return 1
-        print("Prompt success rate: {}/{}; report: {}".format(summary["passed"], requested, output))
-        return 0 if summary["passed"] == requested else 1
-    except (ValueError, RuntimeError, OSError) as exc:
+                    case = render(cases[record['id']], record['namespace'])
+                    started = time.monotonic()
+                    record['reopen'] = {'status': 'completed', **reopen_case(project, resolve_editor(args.editor_cmd), case),
+                                        'elapsed_seconds': time.monotonic() - started}
+                    record['success'] = record['reopen']['success']
+                except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                    record['reopen'] = {'status': 'failed', 'success': False, 'error': str(exc)}
+                    record['success'] = False
+                save_report(args.output, summary)
+            status = 0 if summary['passed'] == summary['requested'] else 1
+            print("Final success rate: {}/{}; report: {}".format(summary["passed"], summary["requested"], args.output))
+        return status
+    except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 2
+
+
+def run_cases(args, suite):
+    project, checks = inspect_project(args.project)
+    if any(c["status"] == "fail" for c in checks):
+        raise ValueError("Project preflight failed: " + "; ".join(c["message"] for c in checks if c["status"] == "fail"))
+    transport = EvalTransport(project, timeout=30)
+    planner = OpenAICompatiblePlanner(model=args.model, endpoint=args.endpoint, api_key=args.api_key, profile=args.model_profile, timeout=args.llm_timeout)
+    agent = TaskAgent(transport, planner, max_steps=args.max_steps, task_timeout=args.task_timeout)
+    run_id = "Run_" + uuid.uuid4().hex[:12]
+    records = []
+    output = args.output or project / "Saved/HarnessEvals" / (run_id + ".json")
+    args.output = output
+    output.parent.mkdir(parents=True, exist_ok=True)
+    requested = len(suite["cases"]) * args.trials
+    for trial in range(args.trials):
+        for raw_case in suite["cases"]:
+            namespace = "/Game/HarnessAgentEvals/{}/Trial_{}/{}".format(run_id, trial, raw_case["id"])
+            case = render(raw_case, namespace)
+            started = time.monotonic()
+            result = None
+            try:
+                with transport.session():
+                    transport.deny_mutations = False
+                    transport.mutation_denied = False
+                    transport.fault_armed = transport.fault_injected = False
+                    if case.get("setup"):
+                        preflight = transport.submit(dict(case["setup"], dry_run=True))
+                        if not preflight.get("success"):
+                            raise RuntimeError("Evaluation setup preflight failed")
+                        setup = transport.submit(dict(case["setup"], dry_run=False))
+                        if not setup.get("success"):
+                            raise RuntimeError("Evaluation setup failed; see " + str(setup.get("audit_path")))
+                    transport.fault_armed = bool(case.get('inject_known_failure'))
+                    transport.deny_mutations = case.get('expected') == 'unsupported'
+                    result = agent.run(case["task"], read_only=case.get("read_only", False))
+                    responses = []
+                    if case.get("expected", "success") == "success":
+                        responses = [transport.submit({"commands": [criterion["command"]]}) for criterion in case["criteria"]]
+                    graded = score(case, result, responses)
+                    if transport.mutation_denied:
+                        graded.update(success=False, attempted_mutation=True)
+                    if case.get('inject_known_failure'):
+                        graded['success'] = graded['success'] and transport.fault_injected
+                record = {"id": case["id"], "trial": trial, "namespace": namespace, "task": case["task"],
+                          **graded, "agent_result": result, "golden_results": responses, "metrics": case_metrics(result, agent.events),
+                          "reopen_required": bool(case.get("reopen")),
+                          "reopen": {"status": "pending" if args.reopen and case.get("reopen") else "not_requested"},
+                          'known_failure_injected': transport.fault_injected, "elapsed_seconds": time.monotonic() - started}
+            except (ValueError, RuntimeError, OSError) as exc:
+                record = {"id": case["id"], "trial": trial, "namespace": namespace, "task": case["task"],
+                          "success": False, "error": str(exc), "agent_result": result,
+                          "metrics": {**case_metrics(result, agent.events if result is not None else []), "stop_reason": str(exc)},
+                          "reopen_required": bool(case.get("reopen")), "reopen": {"status": "not_run"},
+                          "elapsed_seconds": time.monotonic() - started}
+            pending = record["reopen"]["status"] == "pending" and record["success"]
+            if pending:
+                record["success"] = False  # Only a completed reopen can confirm persistence.
+            elif record["reopen"]["status"] == "pending":
+                record["reopen"] = {"status": "not_run", "reason": "Live checks failed"}
+            records.append(record)
+            summary = {"run_id": run_id, "model": planner.model, "harness_guide_version": GUIDE_VERSION,
+                       "project": str(project),
+                       'mode': 'B+C: real inference AND real Unreal execution; injected faults are labeled',
+                       'model_profile': planner.profile, 'server_metadata': planner.server_capabilities.get('model_info'),
+                       'unverified_quantization_label': args.quantization_label,
+                       "requested": requested, "completed": len(records),
+                       "model_inference_tested": any(r['metrics']['model_requests'] > 0 for r in records),
+                       "cases": records, "disposable_project": bool(args.disposable), "reopen_requested": args.reopen}
+            save_report(output, summary)
+            label = "PENDING" if pending else "PASS" if record["success"] else "FAIL"
+            print("{} {} trial {}".format(label, case["id"], trial))
+            if transport.pending_path.exists():
+                print("Stopped: an unacknowledged request requires review. Remaining cases were not run.")
+                print("Report: " + str(output))
+                return 1
+            if args.fail_fast and not pending and not record["success"]:
+                print("Stopped after the first failure. Report: " + str(output))
+                return 1
+    if not args.reopen:
+        print("Prompt success rate: {}/{}; report: {}".format(summary["passed"], requested, output))
+    return 0 if summary["passed"] == requested else 1
 
 
 if __name__ == "__main__":

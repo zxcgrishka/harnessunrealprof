@@ -1,14 +1,105 @@
 import json
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
+from types import SimpleNamespace
 
 from unreal_harness.evaluation import load_suite, render, score
+from scripts.run_agent_evals import case_metrics, main, reopen_case
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class AgentEvaluationTests(unittest.TestCase):
+    def test_pending_reopen_is_not_counted_as_success_or_fail_fast(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "report.json"
+            planner = SimpleNamespace(model="fixture", profile={}, server_capabilities={})
+            observed = []
+            def reopen(*args):
+                summary = json.loads(output.read_text(encoding="utf-8"))
+                observed.append((summary["completed"], summary["passed"]))
+                return {"success": len(observed) == 1}
+            with patch("scripts.run_agent_evals.evaluation_project", return_value=nullcontext(root / "Test.uproject")), \
+                    patch("scripts.run_agent_evals.inspect_project", return_value=(root, [])), \
+                    patch("scripts.run_agent_evals.OpenAICompatiblePlanner", return_value=planner), \
+                    patch("scripts.run_agent_evals.TaskAgent") as agent, \
+                    patch("scripts.run_agent_evals.EvalTransport") as transport, \
+                    patch("scripts.run_agent_evals.score", return_value={"success": True}), \
+                    patch("scripts.run_agent_evals.resolve_editor"), \
+                    patch("scripts.run_agent_evals.reopen_case", side_effect=reopen):
+                agent.return_value.run.return_value = {"success": True}
+                transport.return_value.pending_path.exists.return_value = False
+                transport.return_value.submit.return_value = {"success": True}
+                status = main(["--suite", str(ROOT / "evals/reliability-tasks.json"), "--case", "saved_blueprint",
+                               "--disposable", directory, "--reopen", "--fail-fast", "--trials", "2", "--output", str(output)])
+            self.assertEqual(observed, [(2, 0), (2, 1)])
+            self.assertEqual(status, 1)
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["pass_rate"], 0.5)
+
+    def test_three_task_suite_checks_identity_tags_transform_and_saved_blueprint(self):
+        suite = load_suite(ROOT / "evals/reliability-tasks.json")
+        self.assertEqual([case['id'] for case in suite['cases']], ['find_actor', 'tagged_cube', 'saved_blueprint'])
+        expected = suite['cases'][1]['criteria'][0]['value']
+        self.assertEqual(expected['tags'], ['HarnessReliability'])
+        self.assertEqual(expected['location'], [100, 200, 300])
+        self.assertIn('label', expected)
+        self.assertTrue(suite['cases'][2]['reopen'])
+
+    def test_metrics_report_actual_requests_corrections_and_stop_reason(self):
+        result = {'success': False, 'phase': 'recovery', 'error': 'Could not plan',
+                  'model_metrics': {'requests': 5, 'fallbacks': 1}, 'recovery_attempts': 2}
+        events = [{'kind': 'model_validation_error', 'will_retry': True},
+                  {'kind': 'model_validation_error', 'will_retry': False}, {'kind': 'model_error'}]
+        metrics = case_metrics(result, events)
+        self.assertEqual(metrics, {'model_requests': 5, 'format_fallbacks': 1, 'correction_retries': 1,
+                                  'model_errors': 1, 'recovery_attempts': 2, 'stop_reason': 'Could not plan'})
+
+    def test_reopen_cannot_accept_result_from_another_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / 'Test.uproject'
+            project.write_text('{}', encoding='utf-8')
+            runtime = project.parent / 'Content/Python'
+            runtime.mkdir(parents=True)
+            def execute(*args, **kwargs):
+                (runtime / 'result.json').write_text(json.dumps({'run_id': 'stale', 'success': True, 'commands': []}), encoding='utf-8')
+                return type('Completed', (), {'returncode': 0})()
+            with patch('scripts.run_agent_evals.subprocess.run', side_effect=execute):
+                with self.assertRaisesRegex(RuntimeError, 'correlation'):
+                    reopen_case(project, Path('UnrealEditor-Cmd.exe'), {'criteria': []})
+
+    def test_setup_failure_is_reported_before_agent_has_events(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'eval.json'
+            planner = SimpleNamespace(model='fixture', profile={}, server_capabilities={})
+            with patch('scripts.run_agent_evals.inspect_project', return_value=(Path(directory), [])), \
+                    patch('scripts.run_agent_evals.OpenAICompatiblePlanner', return_value=planner), \
+                    patch('scripts.run_agent_evals.TaskAgent', return_value=object()), \
+                    patch('scripts.run_agent_evals.EvalTransport') as transport:
+                transport.return_value.submit.side_effect = RuntimeError('Setup timed out')
+                transport.return_value.pending_path.exists.return_value = True
+                status = main(['--project', directory, '--case', 'inspect_material', '--output', str(output)])
+            self.assertEqual(status, 1)
+            record = json.loads(output.read_text(encoding='utf-8'))['cases'][0]
+            self.assertEqual(record['metrics']['model_requests'], 0)
+            self.assertEqual(record['metrics']['stop_reason'], 'Setup timed out')
+
+    def test_reopen_refuses_to_overwrite_an_outstanding_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / 'Test.uproject'
+            runtime = project.parent / 'Content/Python'
+            runtime.mkdir(parents=True)
+            pending = runtime / 'harness.pending.json'
+            pending.write_text('{"run_id":"unknown"}', encoding='utf-8')
+            with patch('scripts.run_agent_evals.subprocess.run') as execute:
+                with self.assertRaisesRegex(RuntimeError, 'Pending'):
+                    reopen_case(project, Path('UnrealEditor-Cmd.exe'), {'criteria': []})
+            execute.assert_not_called()
+            self.assertEqual(pending.read_text(encoding='utf-8'), '{"run_id":"unknown"}')
+
     def test_shipped_suite_contains_real_prompts_and_golden_checks(self):
         suite = load_suite(ROOT / "evals/agent-tasks.json")
         self.assertIn('blueprint_component', {c['id'] for c in suite['cases']})

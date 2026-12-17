@@ -1,0 +1,161 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "find_actor",
+      "read_only": true,
+      "task": "Найди актор с точной меткой {label}_Existing. Проверь, что его положение [10,20,30]. Покажи результат чтения без изменений уровня.",
+      "setup": {
+        "commands": [
+          {
+            "id": "setup",
+            "action": "level.spawn_actor",
+            "arguments": {
+              "class": "/Script/Engine.Actor",
+              "actor_label": "{label}_Existing",
+              "transform": {
+                "location": [
+                  10,
+                  20,
+                  30
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "criteria": [
+        {
+          "id": "found",
+          "description": "The exact pre-existing actor remains at its original location",
+          "command": {
+            "id": "find",
+            "action": "level.inspect",
+            "arguments": {
+              "query": "{label}_Existing",
+              "limit": 100
+            }
+          },
+          "path": "actors",
+          "operator": "contains",
+          "value": {
+            "label": "{label}_Existing",
+            "location": [
+              10,
+              20,
+              30
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "tagged_cube",
+      "task": "Создай один актор из существующего меша /Engine/BasicShapes/Cube.Cube с точной меткой {label}_Cube, тегом HarnessReliability, положением [100,200,300] и масштабом [2,3,4]. Используй level.spawn_actor с tags. Проверь фактическое состояние. Уровень сохранять не требуется.",
+      "criteria": [
+        {
+          "id": "cube",
+          "description": "Exact Cube identity, mesh, tags and transform match on the same actor",
+          "command": {
+            "id": "inspect",
+            "action": "level.inspect",
+            "arguments": {
+              "query": "{label}_Cube",
+              "limit": 100
+            }
+          },
+          "path": "actors",
+          "operator": "contains",
+          "value": {
+            "label": "{label}_Cube",
+            "tags": [
+              "HarnessReliability"
+            ],
+            "location": [
+              100,
+              200,
+              300
+            ],
+            "scale": [
+              2,
+              3,
+              4
+            ],
+            "static_mesh": "/Engine/BasicShapes/Cube.Cube"
+          }
+        }
+      ]
+    },
+    {
+      "id": "saved_blueprint",
+      "task": "Создай Blueprint BP_Test на основе /Script/Engine.Actor в {root}. Добавь компонент StaticMeshComponent с именем Body под DefaultSceneRoot, его относительное положение [0,0,50]. Скомпилируй и сохрани Blueprint. Не меняй уровень.",
+      "criteria": [
+        {
+          "id": "parent",
+          "description": "Actor Blueprint",
+          "command": {
+            "id": "bp",
+            "action": "blueprint.inspect",
+            "arguments": {
+              "blueprint": "{root}/BP_Test.BP_Test"
+            }
+          },
+          "path": "parent_class",
+          "operator": "equals",
+          "value": "/Script/Engine.Actor"
+        },
+        {
+          "id": "component",
+          "description": "Exact Body component and transform",
+          "command": {
+            "id": "bp",
+            "action": "blueprint.inspect",
+            "arguments": {
+              "blueprint": "{root}/BP_Test.BP_Test"
+            }
+          },
+          "path": "components",
+          "operator": "contains",
+          "value": {
+            "name": "Body_GEN_VARIABLE",
+            "class": "/Script/Engine.StaticMeshComponent",
+            "relative_location": [
+              0,
+              0,
+              50
+            ]
+          }
+        },
+        {
+          "id": "compile",
+          "description": "Blueprint status read after compile",
+          "command": {
+            "id": "bp",
+            "action": "blueprint.inspect",
+            "arguments": {
+              "blueprint": "{root}/BP_Test.BP_Test"
+            }
+          },
+          "path": "compile_status",
+          "operator": "equals",
+          "value": "BS_UP_TO_DATE"
+        },
+        {
+          "id": "saved",
+          "description": "Blueprint package exists on disk",
+          "command": {
+            "id": "disk",
+            "action": "asset.inspect",
+            "arguments": {
+              "asset": "{root}/BP_Test.BP_Test"
+            }
+          },
+          "path": "exists_on_disk",
+          "operator": "equals",
+          "value": true
+        }
+      ],
+      "reopen": true
+    }
+  ]
+}

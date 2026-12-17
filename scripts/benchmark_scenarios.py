@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.action_contract import ACTION_METADATA
+from unreal_harness.action_contract import ACTION_METADATA, CONTRACT_FINGERPRINT
 from unreal_harness.fast_path import Recipe, command
 from unreal_harness.providers import OpenAICompatiblePlanner
 from unreal_harness.task_agent import TaskAgent
@@ -51,7 +51,8 @@ class Simulation:
             action, args = c['action'], c['arguments']
             data, success = {}, True
             if action == 'system.capabilities':
-                data = {'actions': list(self.available_actions), 'graph_bridge_available': False}
+                data = {'actions': list(self.available_actions), 'graph_bridge_available': False,
+                        'contract_fingerprint': CONTRACT_FINGERPRINT}
             elif action == 'content.list':
                 assets = [p for p in self.assets if p.startswith(args.get('path', '/Game')) and args.get('query', '') in p]
                 data = {'directory_exists': args.get('path') in self.folders, 'assets': assets, 'truncated': False, 'total': len(assets)}
@@ -148,7 +149,7 @@ def measure(case, task, intent, fast):
         instruction = payload['messages'][0]['content']
         if 'Select relevant Unreal' in instruction:
             listed = {m['name'] for m in json.loads(payload['messages'][1]['content'])['catalog']}
-            answer = {'actions': sorted({c['action'] for c in reads + mutations} & listed)}
+            answer = {'outcome': 'editor_result', 'actions': sorted({c['action'] for c in reads + mutations} & listed)}
         elif 'Classify the COMPLETE' in instruction:
             answer = intent
         elif 'Define executable acceptance' in instruction:

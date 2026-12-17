@@ -156,7 +156,7 @@ class ModernizationTests(unittest.TestCase):
 
     def test_all_canonical_tools_have_semantics_and_valid_examples(self):
         catalog = describe_contract()
-        self.assertEqual(len(catalog), 44)
+        self.assertEqual(len(catalog), 48)
         for meta in catalog:
             self.assertTrue(meta['description'])
             self.assertTrue({'purpose', 'required_arguments', 'access', 'prerequisites', 'limits', 'result', 'side_effects'} <= set(meta['usage']))

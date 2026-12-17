@@ -24,6 +24,7 @@ def main(argv=None):
         ("unit_and_protocol_tests", ["-m", "unittest", "discover", "-s", "tests", "-q"]),
         ("action_catalog", ["scripts/export_action_contract.py", "--check"]),
         ("eval_suite", ["scripts/run_agent_evals.py", "--validate-only"]),
+        ("reliability_suite", ["scripts/run_agent_evals.py", "--suite", "evals/reliability-tasks.json", "--validate-only"]),
     ]
     if args.lint:
         commands.insert(0, ("undefined_names", ["-m", "ruff", "check", "unreal_harness", "scripts", "templates/unreal-project/Content/Python", "--select", "F821"]))

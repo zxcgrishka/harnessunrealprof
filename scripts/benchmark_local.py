@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from test_task_agent import World, CRITERIA, CREATE, FINISH, RESEARCH
-from unreal_harness.action_contract import ACTION_METADATA
+from unreal_harness.action_contract import ACTION_METADATA, CONTRACT_FINGERPRINT
 from unreal_harness.providers import OpenAICompatiblePlanner
 from unreal_harness.task_agent import TaskAgent
 
@@ -20,7 +20,7 @@ def measure():
     def submit(document, **kwargs):
         result = original(document, **kwargs)
         if document['commands'][0]['action'] == 'system.capabilities':
-            result['commands'][0]['data']['actions'] = list(ACTION_METADATA)
+            result['commands'][0]['data'].update(actions=list(ACTION_METADATA), contract_fingerprint=CONTRACT_FINGERPRINT)
         return result
     world.submit = submit
     planner = OpenAICompatiblePlanner(model='simulation-oracle', max_corrections=0, profile={'probe_schema': False})
@@ -29,7 +29,7 @@ def measure():
         requests.append(copy.deepcopy(payload))
         system = payload['messages'][0]['content']
         if 'Select relevant Unreal' in system:
-            answer = {'actions': ['content.list', 'content.create_folder']}
+            answer = {'outcome': 'editor_result', 'actions': ['content.list', 'content.create_folder']}
         elif 'intent' in system.lower() and 'fast' in system.lower():
             answer = {'operation': 'folder', 'arguments': {'path': '/Game/Target'}}
         elif 'Define executable acceptance' in system:
