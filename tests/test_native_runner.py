@@ -48,14 +48,17 @@ class NativeRunnerTests(unittest.TestCase):
             editor.write_bytes(b"fixture executable")
             python = root / "Content/Python"
             python.mkdir(parents=True)
-            (python / "execute_actions.py").write_text("# fixture")
+            (python / "execute_actions.py").write_text('ACTIONS_FILE = os.path.join(SCRIPT_DIR, "actions.json")\n'
+                                                       'RESULT_FILE = os.path.join(SCRIPT_DIR, "result.json")\n')
             actions, result = python / "actions.json", python / "result.json"
             actions.write_text("original actions")
             result.write_text("original result")
             task = {"category": "unsupported", "document": {"commands": [{"id": "bad", "action": "unsupported.action"}]}}
             def execute(command, **kwargs):
-                packet = json.loads(actions.read_text())
-                result.write_text(json.dumps({"run_id": packet["run_id"], "success": False,
+                private = Path(command[3].removeprefix("-script=")).parent
+                self.assertNotEqual(private, python)
+                packet = json.loads((private / 'actions.json').read_text())
+                (private / 'result.json').write_text(json.dumps({"run_id": packet["run_id"], "success": False,
                                              "commands": [], "errors": [{"code": "unknown_action"}]}))
                 self.assertNotIn("\\", command[3].removeprefix("-script="))
                 return subprocess.CompletedProcess(command, 1)

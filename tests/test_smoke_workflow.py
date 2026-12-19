@@ -17,6 +17,9 @@ class SmokeWorkflowTests(unittest.TestCase):
             for name, package in (("basic", None), ("graph", plugin)):
                 with self.subTest(name=name):
                     project = create_project(root / name, graph_plugin_package=package)
+                    skill = project.parent / ".agents/skills/unreal-game-builder"
+                    self.assertTrue((skill / "SKILL.md").is_file())
+                    self.assertTrue((skill / "references/actions-schema.md").is_file())
                     settings = json.loads(project.read_text(encoding="utf-8"))
                     graph_entries = [entry for entry in settings["Plugins"] if entry["Name"] == "UnrealCodexGraph"]
                     expected_entries = [] if package is None else [{"Name": "UnrealCodexGraph", "Enabled": True}]
@@ -56,6 +59,7 @@ class SmokeWorkflowTests(unittest.TestCase):
 
         commands = {command["id"]: command for command in recovery_document("contract")["commands"]}
         self.assertEqual(commands["invalid_compile"]["depends_on"], ["cast_wire"])
+        self.assertNotEqual(commands["cast_wire"]["arguments"]["from"], commands["wire"]["arguments"]["from"])
         self.assertNotIn("remove_invalid_cast", commands)
         followup = {c["id"]: c for c in recovery_followup_document("contract", "native-guid")["commands"]}
         self.assertEqual(followup["remove_invalid_cast"]["arguments"]["node"], "native-guid")

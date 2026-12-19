@@ -192,7 +192,8 @@ def lifecycle_fixture(transport, namespace):
             reader = action([criteria[0]["command"]])
             followup = TaskAgent(transport, FixturePlanner([reader, FINISH], criteria[:3])).run("Read parameters from the fixture material", read_only=True, session=resumed["task_id"]) if resumed["success"] else None
             report = {"success": bool(resumed["success"] and followup and followup["success"] and len(decisions) == 1
-                                      and sum(c.get("host_requirement") == "persistence" for c in resumed["acceptance"]) == 2),
+                                      and sum(c.get("host_requirement") == "persistence" for c in resumed["acceptance"]) == 3
+                                      and any(c["id"].startswith("host_reopen") and c["success"] for c in resumed["acceptance"])),
                       "planner": "fixture", "namespace": namespace,
                       "stopped": stopped, "resumed": resumed, "followup": followup}
         report.update(planned=planned, approved_batches=decisions)

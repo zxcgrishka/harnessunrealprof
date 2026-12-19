@@ -54,7 +54,7 @@ def main():
     validate_document(document)
     work = args.output.resolve().parent / run_id
     work.mkdir(parents=True)
-    for name in ('execute_actions.py', 'action_contract.py', 'backend_registry.py'):
+    for name in ('execute_actions.py', 'action_contract.py', 'backend_registry.py', 'mcp_proxy.py'):
         shutil.copy2(installed / name, work / name)
     (work / 'actions.json').write_text(json.dumps(document, ensure_ascii=False), encoding='utf-8')
     argv = [str(resolve_editor(args.editor_cmd)), str(project), '-run=pythonscript',

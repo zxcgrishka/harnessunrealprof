@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -12,7 +13,8 @@ from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.evaluation import load_suite, render, score
+from unreal_harness.evaluation import load_suite, render, score, quality_metrics
+from unreal_harness.hooks import Hooks
 from unreal_harness.execution import FileExecutionTransport, commandlet_session, validate_response
 from unreal_harness.acceptance import evaluate_criteria
 from unreal_harness.health import inspect_project
@@ -47,6 +49,13 @@ def evaluation_project(args):
     if not editor.is_file():
         raise ValueError('UnrealEditor executable not found: ' + str(editor))
     project = create_project(args.disposable, graph_plugin_package=args.graph_plugin_package.expanduser().resolve())
+    play_world = None
+    if getattr(args, 'play_fixture_project', None):
+        source = args.play_fixture_project.expanduser().resolve() / 'Content/CodexHarnessSmoke'
+        if not (source / 'PlayFixture.umap').is_file():
+            raise ValueError('Play fixture project must contain Content/CodexHarnessSmoke/PlayFixture.umap')
+        shutil.copytree(source, project.parent / 'Content/CodexHarnessSmoke')
+        play_world = '/Game/CodexHarnessSmoke/PlayFixture'
     options = {}
     if os.name == 'nt':
         startup = subprocess.STARTUPINFO()
@@ -56,7 +65,7 @@ def evaluation_project(args):
     log = (project.parent / 'editor-eval.log').open('w', encoding='utf-8')
     process = None
     try:
-        process = subprocess.Popen([str(editor), str(project), '-unattended', '-nop4', '-nosplash', '-NullRHI', '-stdout'],
+        process = subprocess.Popen([str(editor), str(project), *([play_world] if play_world else []), '-unattended', '-nop4', '-nosplash', '-NullRHI', '-stdout'],
                                    cwd=str(project.parent), stdout=log, stderr=subprocess.STDOUT, **options)
         transport = FileExecutionTransport(project.parent, timeout=120)
         transport.submit({'commands': [{'id': 'ready', 'action': 'system.capabilities', 'arguments': {}}]})
@@ -122,7 +131,7 @@ class EvalTransport(FileExecutionTransport):
 
 def save_report(output, summary):
     passed = sum(record["success"] for record in summary["cases"])
-    summary.update(passed=passed, pass_rate=passed / summary["requested"])
+    summary.update(passed=passed, pass_rate=passed / summary["requested"], quality=quality_metrics(summary["cases"]))
     temporary = output.with_suffix(".tmp")
     temporary.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temporary.replace(output)
@@ -139,8 +148,12 @@ def main(argv=None):
     project_options.add_argument("--disposable", type=Path, help="Create a new test project and own its hidden Editor process")
     parser.add_argument("--graph-plugin-package", type=Path, help="Built UnrealCodexGraph package for --disposable")
     parser.add_argument("--editor-cmd", type=Path)
+    parser.add_argument("--play-fixture-project", type=Path, help="Copy the trusted PlayFixture map into a disposable project and open it")
     parser.add_argument("--reopen", action="store_true", help="Verify cases marked reopen in a fresh commandlet after the owned Editor stops")
     parser.add_argument("--model")
+    parser.add_argument("--hooks", type=Path, help="Use a trusted hook configuration for this experiment")
+    parser.add_argument("--no-skills", action="store_true")
+    parser.add_argument("--no-compaction", action="store_true", help="Compare with strict context rejection, keeping the same budget")
     parser.add_argument("--endpoint")
     parser.add_argument("--api-key")
     parser.add_argument('--model-profile', type=json.loads)
@@ -166,6 +179,8 @@ def main(argv=None):
             return 0
         if not args.project and not args.disposable:
             raise ValueError("Live evaluation requires --project or --disposable; use --validate-only for offline validation")
+        if args.play_fixture_project and not args.disposable:
+            raise ValueError("--play-fixture-project requires --disposable")
         if args.reopen and not args.disposable:
             raise ValueError("--reopen requires --disposable so the evaluator owns Editor shutdown")
         with evaluation_project(args) as project:
@@ -201,7 +216,11 @@ def run_cases(args, suite):
         raise ValueError("Project preflight failed: " + "; ".join(c["message"] for c in checks if c["status"] == "fail"))
     transport = EvalTransport(project, timeout=30)
     planner = OpenAICompatiblePlanner(model=args.model, endpoint=args.endpoint, api_key=args.api_key, profile=args.model_profile, timeout=args.llm_timeout)
-    agent = TaskAgent(transport, planner, max_steps=args.max_steps, task_timeout=args.task_timeout)
+    planner.disable_skills = args.no_skills
+    planner.disable_compaction = args.no_compaction
+    hooks = Hooks.from_file(args.hooks) if args.hooks else None
+    agent = TaskAgent(transport, planner, max_steps=args.max_steps, task_timeout=args.task_timeout,
+                      max_inspection_rounds=planner.profile.get('max_inspection_rounds', 6), hooks=hooks)
     run_id = "Run_" + uuid.uuid4().hex[:12]
     records = []
     output = args.output or project / "Saved/HarnessEvals" / (run_id + ".json")
@@ -248,6 +267,33 @@ def run_cases(args, suite):
                           "metrics": {**case_metrics(result, agent.events if result is not None else []), "stop_reason": str(exc)},
                           "reopen_required": bool(case.get("reopen")), "reopen": {"status": "not_run"},
                           "elapsed_seconds": time.monotonic() - started}
+            events = agent.events if result is not None else []
+            requests = {e['document']['run_id']: e['document'] for e in events
+                        if e.get('kind') == 'unreal_request' and e.get('document', {}).get('run_id')}
+            confirmations = []
+            for event in events:
+                if event.get('kind') != 'unreal_response':
+                    continue
+                reply = event.get('result', {})
+                document = requests.get(event.get('request_id'))
+                if not document or document.get('dry_run') or reply.get('run_id') != document['run_id']:
+                    continue
+                # Fault injection has no native audit and must never count as Editor execution.
+                if not reply.get('audit_path'):
+                    continue
+                confirmations.append({'run_id': document['run_id'], 'audit_path': reply['audit_path'],
+                                      'commands': reply.get('commands', [])})
+            record['release_evidence'] = {
+                'version': 1, 'source': 'run_agent_evals',
+                'model_requests': sum(e.get('kind') == 'model_request' for e in events),
+                'model_responses': sum(e.get('kind') == 'model_response' for e in events),
+                'native_confirmations': confirmations}
+            if case.get('required_tools'):
+                used = {cmd['action'] for event in events if event.get('kind') == 'unreal_request'
+                        and not event['document'].get('dry_run') for cmd in event['document']['commands']}
+                record.update(required_tools=case['required_tools'], missing_tools=sorted(set(case['required_tools']) - used))
+            record['context_compactions'] = sum(e.get('kind') == 'context_snapshot' and bool(e.get('compacted')) for e in events)
+            record['hook_failures'] = sum(e.get('kind') == 'hook_result' and not e.get('success') for e in events)
             pending = record["reopen"]["status"] == "pending" and record["success"]
             if pending:
                 record["success"] = False  # Only a completed reopen can confirm persistence.
@@ -255,6 +301,8 @@ def run_cases(args, suite):
                 record["reopen"] = {"status": "not_run", "reason": "Live checks failed"}
             records.append(record)
             summary = {"run_id": run_id, "model": planner.model, "harness_guide_version": GUIDE_VERSION,
+                       "features": {"compaction": not args.no_compaction, "project_skills": not args.no_skills,
+                                    "hooks": [h["name"] for h in hooks.entries] if hooks else []},
                        "project": str(project),
                        'mode': 'B+C: real inference AND real Unreal execution; injected faults are labeled',
                        'model_profile': planner.profile, 'server_metadata': planner.server_capabilities.get('model_info'),

@@ -80,16 +80,24 @@ def _run_native(document, project, editor):
     executable = str(editor or shutil.which("UnrealEditor-Cmd") or "")
     if not executable or not Path(executable).is_file():
         raise ValueError("UnrealEditor-Cmd not found; provide --editor-cmd")
-    python_dir = executor.parent
-    actions, result = python_dir / "actions.json", python_dir / "result.json"
-    old_actions = actions.read_bytes() if actions.exists() else None
-    old_result = result.read_bytes() if result.exists() else None
-    run_id = "benchmark-" + uuid.uuid4().hex
-    try:
-        document = dict(document, run_id=run_id)
-        result.unlink(missing_ok=True)
-        actions.write_text(json.dumps(document), encoding="utf-8")
-        completed = subprocess.run([executable, str(project), "-run=pythonscript", "-script=" + Path(executor).as_posix(), "-unattended", "-nop4", "-nosplash", "-NullRHI"], cwd=str(project.parent), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, check=False)
+    # Run with private mailbox paths while keeping the executor's project-relative paths.
+    # Neither publication nor cleanup touches the live watcher's input or output.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="harness-benchmark-") as directory:
+        private = Path(directory)
+        actions, result = private / "actions.json", private / "result.json"
+        run_id = "benchmark-" + uuid.uuid4().hex
+        actions.write_text(json.dumps(dict(document, run_id=run_id)), encoding="utf-8")
+        source = executor.read_text(encoding="utf-8-sig")
+        for name, path in (("ACTIONS_FILE", actions), ("RESULT_FILE", result)):
+            expected = name + ' = os.path.join(SCRIPT_DIR, "' + path.name + '")'
+            if source.count(expected) != 1:
+                raise ValueError("Unsupported executor mailbox declaration: " + name)
+            source = source.replace(expected, name + " = " + repr(str(path)), 1)
+        wrapper = private / "benchmark.py"
+        wrapper.write_text("exec(compile(" + repr(source) + ", " + repr(str(executor)) +
+                           ", 'exec'), {'__file__': " + repr(str(executor)) + ", '__name__': '__main__'})", encoding="utf-8")
+        completed = subprocess.run([executable, str(project), "-run=pythonscript", "-script=" + wrapper.as_posix(), "-unattended", "-nop4", "-nosplash", "-NullRHI"], cwd=str(project.parent), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, check=False)
         if not result.is_file():
             return {"success": False, "errors": [{"code": "missing_result" if completed.returncode == 0 else "commandlet_failed"}]}
         envelope = json.loads(result.read_text(encoding="utf-8-sig"))
@@ -98,12 +106,6 @@ def _run_native(document, project, editor):
         if completed.returncode != 0 and envelope.get("success") is not False:
             return {"success": False, "errors": [{"code": "commandlet_failed", "returncode": completed.returncode}], "result": envelope}
         return envelope
-    finally:
-        for path, value in ((actions, old_actions), (result, old_result)):
-            if value is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(value)
 
 
 def benchmark(manifest, native=False, project=None, editor=None):

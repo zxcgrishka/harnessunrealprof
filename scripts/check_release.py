@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live-report", type=Path, action="append", help="Require recorded live model, Editor, recovery, gameplay and reopen evidence; repeat for several reports")
     parser.add_argument("--project", help="Also diagnose and validate an installed project offline")
     parser.add_argument("--native", action="store_true", help="Run fixtures against an already open Editor; requires --project")
     parser.add_argument("--build", action="store_true", help="Build sdist and wheel; requires the build package")
@@ -23,9 +24,13 @@ def main(argv=None):
     commands = [
         ("unit_and_protocol_tests", ["-m", "unittest", "discover", "-s", "tests", "-q"]),
         ("action_catalog", ["scripts/export_action_contract.py", "--check"]),
+        ("dimension_evaluation", ["scripts/evaluate_dimensions.py"]),
         ("eval_suite", ["scripts/run_agent_evals.py", "--validate-only"]),
         ("reliability_suite", ["scripts/run_agent_evals.py", "--suite", "evals/reliability-tasks.json", "--validate-only"]),
+        ("live_suite", ["scripts/run_agent_evals.py", "--suite", "evals/live-release-tasks.json", "--validate-only"]),
     ]
+    if args.live_report:
+        commands.insert(0, ("live_release_evidence", ["scripts/validate_release_evidence.py", *[str(p.resolve()) for p in args.live_report]]))
     if args.lint:
         commands.insert(0, ("undefined_names", ["-m", "ruff", "check", "unreal_harness", "scripts", "templates/unreal-project/Content/Python", "--select", "F821"]))
     if args.project:
@@ -53,13 +58,14 @@ def main(argv=None):
             print(record.get("output", record.get("error")))
             break
     report = {"success": len(records) == len(commands) and all(r["success"] for r in records),
-              "requested_gates": len(commands), "gates": records, "native_requested": args.native, "model_inference_tested": False}
+              "requested_gates": len(commands), "gates": records, "native_requested": args.native, "model_inference_tested": bool(args.live_report and any(r["name"] == "live_release_evidence" and r["success"] for r in records)),
+              "live_reports": [str(p.resolve()) for p in args.live_report or []]}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".tmp")
     temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temporary.replace(args.output)
     print("Report: " + str(args.output))
-    print("Model inference: not tested; this command never starts LM Studio or any model service")
+    print("Live evidence validated" if report["model_inference_tested"] else "Model inference: not tested; this command never starts LM Studio or any model service")
     return 0 if report["success"] else 1
 
 

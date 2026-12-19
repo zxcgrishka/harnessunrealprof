@@ -1,0 +1,178 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "tagged_cube",
+      "required_tools": [
+        "level.spawn_actor",
+        "level.inspect"
+      ],
+      "task": "Создай один актор из существующего меша /Engine/BasicShapes/Cube.Cube с точной меткой {label}_Cube, тегом HarnessReliability, положением [100,200,300] и масштабом [2,3,4]. Используй level.spawn_actor с tags. Проверь фактическое состояние. Уровень сохранять не требуется.",
+      "criteria": [
+        {
+          "id": "cube",
+          "description": "Exact Cube identity, mesh, tags and transform match on the same actor",
+          "command": {
+            "id": "inspect",
+            "action": "level.inspect",
+            "arguments": {
+              "query": "{label}_Cube",
+              "limit": 100
+            }
+          },
+          "path": "actors",
+          "operator": "contains",
+          "value": {
+            "label": "{label}_Cube",
+            "tags": [
+              "HarnessReliability"
+            ],
+            "location": [
+              100,
+              200,
+              300
+            ],
+            "scale": [
+              2,
+              3,
+              4
+            ],
+            "static_mesh": "/Engine/BasicShapes/Cube.Cube"
+          }
+        }
+      ],
+      "inject_known_failure": true
+    },
+    {
+      "id": "saved_blueprint",
+      "required_tools": [
+        "blueprint.create",
+        "blueprint.edit",
+        "blueprint.compile",
+        "blueprint.inspect"
+      ],
+      "task": "Создай Blueprint BP_Test на основе /Script/Engine.Actor в {root}. Добавь компонент StaticMeshComponent с именем Body под DefaultSceneRoot, его относительное положение [0,0,50]. Скомпилируй и сохрани Blueprint. Не меняй уровень.",
+      "criteria": [
+        {
+          "id": "parent",
+          "description": "Actor Blueprint",
+          "command": {
+            "id": "bp",
+            "action": "blueprint.inspect",
+            "arguments": {
+              "blueprint": "{root}/BP_Test.BP_Test"
+            }
+          },
+          "path": "parent_class",
+          "operator": "equals",
+          "value": "/Script/Engine.Actor"
+        },
+        {
+          "id": "component",
+          "description": "Exact Body component and transform",
+          "command": {
+            "id": "bp",
+            "action": "blueprint.inspect",
+            "arguments": {
+              "blueprint": "{root}/BP_Test.BP_Test"
+            }
+          },
+          "path": "components",
+          "operator": "contains",
+          "value": {
+            "name": "Body_GEN_VARIABLE",
+            "class": "/Script/Engine.StaticMeshComponent",
+            "relative_location": [
+              0,
+              0,
+              50
+            ]
+          }
+        },
+        {
+          "id": "compile",
+          "description": "Blueprint status read after compile",
+          "command": {
+            "id": "bp",
+            "action": "blueprint.inspect",
+            "arguments": {
+              "blueprint": "{root}/BP_Test.BP_Test"
+            }
+          },
+          "path": "compile_status",
+          "operator": "equals",
+          "value": "BS_UP_TO_DATE"
+        },
+        {
+          "id": "saved",
+          "description": "Blueprint package exists on disk",
+          "command": {
+            "id": "disk",
+            "action": "asset.inspect",
+            "arguments": {
+              "asset": "{root}/BP_Test.BP_Test"
+            }
+          },
+          "path": "exists_on_disk",
+          "operator": "equals",
+          "value": true
+        }
+      ],
+      "reopen": true
+    },
+    {
+      "id": "gameplay_startup",
+      "required_tools": [
+        "gameplay.verify_startup"
+      ],
+      "task": "Проверь в PIE (Play in Editor) запуск игры на текущем уровне /Game/CodexHarnessSmoke/PlayFixture.PlayFixture с GameMode /Script/Engine.GameMode и Pawn /Script/Engine.DefaultPawn. Выполни перенос Pawn в [1000,0,200] и проверь свойство can_be_damaged у Pawn со значением true. Выполни только изолированную проверку запуска.",
+      "criteria": [
+        {
+          "id": "play",
+          "description": "Play startup, pawn teleport and property assertion pass",
+          "command": {
+            "id": "play",
+            "action": "gameplay.verify_startup",
+            "arguments": {
+              "world": "/Game/CodexHarnessSmoke/PlayFixture.PlayFixture",
+              "game_mode": "/Script/Engine.GameMode",
+              "pawn": "/Script/Engine.DefaultPawn",
+              "steps": [
+                {
+                  "kind": "move_pawn",
+                  "location": [
+                    1000,
+                    0,
+                    200
+                  ]
+                },
+                {
+                  "kind": "assert_property",
+                  "target": "pawn",
+                  "property": "can_be_damaged",
+                  "equals": true
+                }
+              ]
+            }
+          },
+          "path": "game_mode",
+          "operator": "equals",
+          "value": "/Script/Engine.GameMode"
+        }
+      ],
+      "setup": {
+        "commands": [
+          {
+            "id": "mode",
+            "action": "gameplay.set_mode",
+            "arguments": {
+              "world": "/Game/CodexHarnessSmoke/PlayFixture.PlayFixture",
+              "expected_mode": null,
+              "game_mode": "/Script/Engine.GameMode"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

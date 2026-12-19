@@ -3,12 +3,45 @@ import runpy
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/run_ue_benchmark.py"
 
 
 class BenchmarkRunnerTests(unittest.TestCase):
+    def test_native_uses_private_mailboxes_and_preserves_live_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'Test.uproject'
+            project.write_text('{}')
+            runtime = root / 'Content/Python'
+            runtime.mkdir(parents=True)
+            executor = runtime / 'execute_actions.py'
+            executor.write_text('ACTIONS_FILE = os.path.join(SCRIPT_DIR, "actions.json")\n'
+                                'RESULT_FILE = os.path.join(SCRIPT_DIR, "result.json")\n')
+            editor = root / 'Editor.exe'
+            editor.write_text('fixture')
+            actions, result = runtime / 'actions.json', runtime / 'result.json'
+            actions.write_bytes(b'old actions')
+            result.write_bytes(b'old result')
+
+            def commandlet(argv, **kwargs):
+                wrapper = Path(next(arg[8:] for arg in argv if arg.startswith('-script=')))
+                private_actions = wrapper.parent / 'actions.json'
+                self.assertEqual(actions.read_bytes(), b'old actions')
+                self.assertIn(str(executor).replace('\\', '\\\\'), wrapper.read_text())
+                document = json.loads(private_actions.read_text())
+                (wrapper.parent / 'result.json').write_text(json.dumps({'run_id': document['run_id'], 'success': True}))
+                return SimpleNamespace(returncode=0)
+
+            with patch('subprocess.run', side_effect=commandlet):
+                reply = self.module['_run_native']({'commands': []}, project, editor)
+            self.assertTrue(reply['success'])
+            self.assertEqual(actions.read_bytes(), b'old actions')
+            self.assertEqual(result.read_bytes(), b'old result')
+
     @classmethod
     def setUpClass(cls):
         cls.module = runpy.run_path(str(RUNNER))

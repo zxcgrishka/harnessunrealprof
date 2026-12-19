@@ -8,6 +8,7 @@ from unreal_harness.providers import recent_observations, compact_observations, 
 from unreal_harness.action_contract import describe_contract, validate_document
 from unreal_harness.acceptance import evaluate_criteria
 from unreal_harness.protocol import criteria_errors
+from unreal_harness.observability import summarize_previous_task
 
 
 def batch(commands, data, phase='research'):
@@ -18,6 +19,41 @@ def batch(commands, data, phase='research'):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_handoff_preserves_user_center_beyond_shortened_task(self):
+        previous = {'task_id': 'a' * 32, 'task': 'Создай платформу. ' * 80 +
+                    '\nUser clarification: Используй центр основания X=-4000, Y=0, Z=0 сантиметров.'}
+        summary = summarize_previous_task(previous)
+        self.assertNotIn('X=-4000', summary['task'])
+        self.assertEqual(summary['spatial_references'], [
+            {'name': 'user_center', 'location': [-4000, 0, 0],
+             'source': 'user_clarification', 'verified': False}])
+        self.assertEqual(summarize_previous_task(summary), summary)
+
+    def test_handoff_uses_latest_successful_acceptance_by_actor_label(self):
+        def acceptance(location, success=True):
+            return {'phase': 'acceptance', 'checks': [
+                {'success': success, 'operator': 'contains', 'expected': {'label': 'Reactor_Base'},
+                 'actual': [{'label': 'Other', 'location': [99, 99, 99]},
+                            {'label': 'Reactor_Base', 'location': location}]}]}
+        previous = {'history': [acceptance([1, 2, 3]), acceptance([-4000, 0, 25])]}
+        summary = summarize_previous_task(previous)
+        self.assertEqual(summary['spatial_references'], [
+            {'name': 'Reactor_Base', 'location': [-4000, 0, 25], 'source': 'acceptance', 'verified': True}])
+        self.assertEqual(summarize_previous_task(summary), summary)
+        previous['history'].append(acceptance([9, 8, 7], success=False))
+        self.assertNotIn('spatial_references', summarize_previous_task(previous))
+
+    def test_spatial_handoff_stays_bounded_and_rejects_nonfinite_coordinates(self):
+        previous = {'task_id': 'a' * 32, 'task': 'Описание ' * 100,
+                    'targets': [{'path': '/Game/' + 'x' * 480 + str(i)} for i in range(20)],
+                    'spatial_references': [
+                        {'name': 'Bad', 'location': [float('nan'), 0, 0], 'source': 'acceptance', 'verified': True},
+                        {'name': 'Center', 'location': [-4000, 0, 0], 'source': 'user_clarification', 'verified': False}]}
+        summary = summarize_previous_task(previous)
+        self.assertEqual([ref['name'] for ref in summary['spatial_references']], ['Center'])
+        self.assertLessEqual(len(json.dumps(summary, ensure_ascii=False).encode('utf-8')), 2048)
+        self.assertEqual(summarize_previous_task(summary), summary)
+
     def discovery(self):
         commands = [{'id': 'world', 'action': 'level.inspect', 'arguments': {}},
                     {'id': 'game', 'action': 'asset.search', 'arguments': {'path': '/Game'}},

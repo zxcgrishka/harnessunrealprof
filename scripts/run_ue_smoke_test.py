@@ -233,7 +233,7 @@ def smoke_document(namespace):
                 "id": "save_assets",
                 "action": "project.save",
                 "depends_on": ["compile"],
-                "arguments": {"save_level": False, "save_assets": True},
+                "arguments": {"save_level": False, "save_assets": True, "asset_paths": [blueprint]},
             },
         ],
     }
@@ -267,7 +267,7 @@ def material_document(namespace):
             {"id": "component", "action": "blueprint.edit", "depends_on": ["blueprint", "instance"], "arguments": {"blueprint": blueprint, "operations": [{"operation": "add_component", "component_type": "/Script/Engine.StaticMeshComponent", "component_name": "MaterialMesh", "attach_to": "DefaultSceneRoot"}, {"operation": "set_component_property", "component_name": "MaterialMesh", "property": "static_mesh", "value": "/Engine/BasicShapes/Cube.Cube"}, {"operation": "set_component_material", "component_name": "MaterialMesh", "slot": 0, "material": instance}], "compile": True, "save": False}},
             {"id": "compile", "action": "blueprint.compile", "depends_on": ["component"], "arguments": {"blueprint": blueprint, "save": True}},
             {"id": "inspect_blueprint", "action": "blueprint.inspect", "depends_on": ["compile"], "arguments": {"blueprint": blueprint}},
-            {"id": "save", "action": "project.save", "depends_on": ["compile"], "arguments": {"save_level": False, "save_assets": True}},
+            {"id": "save", "action": "project.save", "depends_on": ["compile"], "arguments": {"save_level": False, "save_assets": True, "asset_paths": [material, instance, blueprint]}},
         ],
     }
 
@@ -378,7 +378,7 @@ def recovery_document(namespace):
     blueprint = "/Game/CodexHarnessSmoke/{}/BP_Smoke.BP_Smoke".format(namespace)
     commands.extend([
         {"id": "invalid_cast", "action": "blueprint.graph.add_node", "depends_on": ["compile"], "arguments": {"blueprint": blueprint, "graph": "EventGraph", "node_id": "invalid_cast", "node": {"kind": "dynamic_cast", "target_class": "/Script/Engine.Actor"}, "position": [700, 0]}},
-        {"id": "cast_wire", "action": "blueprint.graph.connect", "depends_on": ["invalid_cast"], "arguments": {"blueprint": blueprint, "graph": "EventGraph", "from": {"node": "begin_play", "pin": "then"}, "to": {"node": "invalid_cast", "pin": "execute"}}},
+        {"id": "cast_wire", "action": "blueprint.graph.connect", "depends_on": ["invalid_cast"], "arguments": {"blueprint": blueprint, "graph": "EventGraph", "from": {"node": "print", "pin": "then"}, "to": {"node": "invalid_cast", "pin": "execute"}}},
         {"id": "invalid_compile", "action": "blueprint.compile", "depends_on": ["cast_wire"], "arguments": {"blueprint": blueprint, "save": False}},
         {"id": "failure_inspect", "action": "blueprint.graph.inspect", "arguments": {"blueprint": blueprint, "graph": "EventGraph"}},
         {"id": "blocked_save", "action": "asset.save", "arguments": {"assets": [blueprint]}},

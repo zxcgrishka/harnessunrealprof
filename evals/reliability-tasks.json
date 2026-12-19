@@ -3,6 +3,7 @@
   "cases": [
     {
       "id": "find_actor",
+      "required_tools": ["level.inspect"],
       "read_only": true,
       "task": "Найди актор с точной меткой {label}_Existing. Проверь, что его положение [10,20,30]. Покажи результат чтения без изменений уровня.",
       "setup": {
@@ -51,6 +52,7 @@
     },
     {
       "id": "tagged_cube",
+      "required_tools": ["level.spawn_actor", "level.inspect"],
       "task": "Создай один актор из существующего меша /Engine/BasicShapes/Cube.Cube с точной меткой {label}_Cube, тегом HarnessReliability, положением [100,200,300] и масштабом [2,3,4]. Используй level.spawn_actor с tags. Проверь фактическое состояние. Уровень сохранять не требуется.",
       "criteria": [
         {
@@ -88,6 +90,7 @@
     },
     {
       "id": "saved_blueprint",
+      "required_tools": ["blueprint.create", "blueprint.edit", "blueprint.compile", "blueprint.inspect"],
       "task": "Создай Blueprint BP_Test на основе /Script/Engine.Actor в {root}. Добавь компонент StaticMeshComponent с именем Body под DefaultSceneRoot, его относительное положение [0,0,50]. Скомпилируй и сохрани Blueprint. Не меняй уровень.",
       "criteria": [
         {
