@@ -1,6 +1,7 @@
 """Secret-safe model audit and conservative context accounting."""
 import copy
 import json
+import math
 import re
 
 SECRET_KEYS = {'api_key', 'apikey', 'authorization', 'access_token', 'refresh_token', 'password', 'secret', 'token'}
@@ -30,6 +31,50 @@ def estimate_tokens(value):
 IDENTIFIERS = {'id', 'name', 'label', 'path', 'object', 'asset', 'class', 'blueprint', 'material', 'material_instance', 'actor_name', 'actor_label'}
 
 
+def _spatial_references(previous):
+    def vector(value):
+        return (isinstance(value, list) and len(value) == 3
+                and all(type(v) in (int, float) and math.isfinite(v) for v in value))
+
+    references = []
+    task = previous.get('task', '')
+    if isinstance(task, str):
+        number = r'([-+]?(?:\d+(?:\.\d*)?|\.\d+))'
+        coordinates = r'\bX\s*=\s*' + number + r'\s*,?\s*Y\s*=\s*' + number + r'\s*,?\s*Z\s*=\s*' + number + r'(?![\w.])'
+        for clarification in re.findall(r'User clarification:\s*([^\n]+)', task):
+            match = re.search(coordinates, clarification, re.I)
+            if match and re.search(r'\b(?:центр\w*|center|centre)\b', clarification, re.I):
+                location = [float(v) for v in match.groups()]
+                if vector(location):
+                    references = [{'name': 'user_center', 'location': location,
+                                   'source': 'user_clarification', 'verified': False}]
+    latest = next((entry for entry in reversed(previous.get('history') or [])
+                   if isinstance(entry, dict) and entry.get('phase') == 'acceptance'), {})
+    for check in latest.get('checks', []):
+        expected = check.get('expected') if isinstance(check, dict) else None
+        if not (isinstance(check, dict) and check.get('success') is True and check.get('operator') == 'contains'
+                and isinstance(expected, dict) and isinstance(expected.get('label'), str)
+                and len(expected['label'].encode('utf-8')) <= 128):
+            continue
+        actual = check.get('actual')
+        matches = [actor for actor in actual if isinstance(actor, dict) and actor.get('label') == expected['label']] if isinstance(actual, list) else []
+        if len(matches) == 1 and vector(matches[0].get('location')):
+            references.append({'name': expected['label'], 'location': list(matches[0]['location']),
+                               'source': 'acceptance', 'verified': True})
+    # A summarized handoff has no history. Retain its explicit provenance on
+    # subsequent projection instead of deriving coordinates from shortened text.
+    for reference in previous.get('spatial_references') or []:
+        if not isinstance(reference, dict):
+            continue
+        name, source = reference.get('name'), reference.get('source')
+        if (isinstance(name, str) and len(name.encode('utf-8')) <= 128
+                and source in {'acceptance', 'user_clarification'} and vector(reference.get('location'))
+                and reference.get('verified') is (source == 'acceptance')
+                and not any(item['name'] == name for item in references)):
+            references.append({key: reference[key] for key in ('name', 'location', 'source', 'verified')})
+    return references
+
+
 def summarize_previous_task(previous):
     """Bound a handoff in UTF-8 bytes, leaving evidence in its original audit."""
     if not isinstance(previous, dict) or not previous:
@@ -44,6 +89,13 @@ def summarize_previous_task(previous):
         raw = task.encode('utf-8')
         summary['task'] = raw[:480].decode('utf-8', errors='ignore') + ('…' if len(raw) > 480 else '')
     summary['targets'] = []
+    for reference in _spatial_references(previous):
+        current = summary.get('spatial_references', [])
+        candidate = {**summary, 'spatial_references': [*current, reference]}
+        if len(json.dumps(candidate, ensure_ascii=False).encode('utf-8')) <= 2048:
+            summary['spatial_references'] = candidate['spatial_references']
+        if len(summary.get('spatial_references', [])) == 6:
+            break
     candidates = list(previous.get('targets') or [])
     candidates.extend({'path': p} for p in previous.get('changed_objects', []) if isinstance(p, str))
     for entry in reversed(previous.get('history') or []):

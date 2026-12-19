@@ -11,3 +11,5 @@ include examples/numeric-blueprint.json
 include examples/patterned-castle.json
 include examples/hooks.json
 include examples/hooks.py
+include examples/context-hooks.json
+recursive-include examples/skills *.md

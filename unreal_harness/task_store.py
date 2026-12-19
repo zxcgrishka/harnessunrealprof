@@ -3,6 +3,7 @@ import copy
 import json
 import logging
 import re
+import os
 from pathlib import Path
 
 from .action_contract import validate_document
@@ -15,6 +16,80 @@ def project_root(project):
     return root.parent if root.suffix.lower() == ".uproject" else root
 
 
+def save_task(project, state, *, cursor=None):
+    """Publish a small checkpoint after flushing append-only evidence records."""
+    root = project_root(project)
+    ident = state['task_id']
+    if not re.fullmatch(r'[0-9a-f]{32}', ident) or project_root(state['project']) != root:
+        raise ValueError('Invalid checkpoint identity')
+    path = root / 'Saved/HarnessTasks' / (ident + '.json')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # An explicit writer owns an immutable prefix. Legacy callers retain full validation.
+    signature = (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
+    fast = cursor is not None and cursor.get('task_id') == ident and cursor.get('signature') == signature
+    old = cursor['prefix'] if fast else (load_task(root, ident) if path.exists() else {})
+    if not fast and state['events'][:len(old.get('events', []))] != old.get('events', []):
+        raise ValueError('Recorded events cannot be rewritten')
+    if state.get('status') != 'running':
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+        temporary.replace(path)
+        return path
+    journal = path.with_suffix('.jsonl')
+    committed = 0
+    if path.exists():
+        manifest = json.loads(path.read_text(encoding='utf8'))
+        committed = manifest.get('evidence_journal', {}).get('bytes', 0)
+    with journal.open('a+b') as stream:
+        stream.truncate(committed)
+        stream.seek(committed)
+        for key in ('events', 'history'):
+            prior = old.get(key, []) if committed else []
+            start = cursor['counts'][key] if fast else 0
+            if len(state[key]) < start:
+                raise ValueError('Evidence prefix cannot shrink')
+            for index in range(start, len(state[key])):
+                value = state[key][index]
+                if index >= len(prior) or prior[index] != value:
+                    stream.write((json.dumps({'key': key, 'index': index, 'value': value}, ensure_ascii=False) + '\n').encode('utf8'))
+        stream.flush()
+        os.fsync(stream.fileno())
+        size = stream.tell()
+    manifest = {k: v for k, v in state.items() if k not in ('events', 'history')}
+    manifest['evidence_journal'] = {'bytes': size, 'events': len(state['events']), 'history': len(state['history'])}
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(manifest, ensure_ascii=False) + '\n', encoding='utf8')
+    temporary.replace(path)
+    if cursor is not None:
+        cursor.update(task_id=ident, signature=(path.stat().st_mtime_ns, path.stat().st_size),
+                      counts={k: len(state[k]) for k in ('events', 'history')}, prefix={})
+    return path
+
+
+def _hydrate_journal(state, path):
+    reference = state.pop('evidence_journal', None)
+    if reference is None:
+        return state
+    if not isinstance(reference, dict) or any(type(reference.get(k)) is not int or reference[k] < 0 for k in ('bytes', 'events', 'history')):
+        raise ValueError('Invalid evidence journal reference')
+    with path.with_suffix('.jsonl').open('rb') as stream:
+        raw = stream.read(reference['bytes'])
+    if len(raw) != reference['bytes']:
+        raise ValueError('Truncated evidence journal')
+    rows = {'events': {}, 'history': {}}
+    for line in raw.splitlines():
+        item = json.loads(line)
+        key, index = item['key'], item['index']
+        if key not in rows or type(index) is not int or not 0 <= index < reference[key]:
+            raise ValueError('Invalid evidence journal entry')
+        rows[key][index] = item['value']
+    for key in rows:
+        if len(rows[key]) != reference[key]:
+            raise ValueError('Incomplete evidence journal')
+        state[key] = [rows[key][i] for i in range(reference[key])]
+    return state
+
+
 def load_task(project, task_id):
     if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{32}", task_id):
         raise ValueError("Task ID must be 32 lowercase hexadecimal characters")
@@ -23,7 +98,7 @@ def load_task(project, task_id):
     if not path.resolve().is_relative_to(root):
         raise ValueError("Task checkpoint is outside the project")
     if path.is_file():
-        state = json.loads(path.read_text(encoding="utf-8"))
+        state = _hydrate_journal(json.loads(path.read_text(encoding="utf-8")), path)
     else:
         from .memory import ProjectMemory
         state = ProjectMemory(root).load_checkpoint(task_id)

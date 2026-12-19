@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "hooks": [
+    {
+      "event": "context_build",
+      "name": "geometry-units",
+      "priority": -10,
+      "command": ["python", "hooks.py", "units"],
+      "timeout": 5
+    },
+    {
+      "event": "before_action",
+      "name": "small-batches",
+      "actions": ["level.create_primitive"],
+      "mutating_only": true,
+      "command": ["python", "hooks.py", "limit"],
+      "failure_policy": "stop"
+    }
+  ]
+}

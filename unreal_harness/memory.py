@@ -74,8 +74,17 @@ def working_summary(state):
                     failed.append(entry)
     checks = report.get("acceptance")
     if checks is None:
-        checks = next((h.get("checks", []) for h in reversed(state.get("history", [])) if h.get("phase") == "acceptance"), [])
+        history = state.get('history', [])
+        last = next((i for i in range(len(history) - 1, -1, -1) if history[i].get('phase') == 'acceptance'), None)
+        checks = history[last].get('checks', []) if last is not None else []
+        if last is not None and any(not h.get('document', {}).get('dry_run') and
+                any(is_mutating(c) for c in h.get('document', {}).get('commands', [])) for h in history[last + 1:]):
+            checks = []
     remaining = [c["id"] for c in state["criteria"] if not any(check.get("id") == c["id"] and check.get("success") for check in checks)]
+    if "remaining_checks" in report:
+        remaining = list(report["remaining_checks"])
+    elif pending:
+        remaining = [c["id"] for c in state["criteria"]]
     error = str(report.get("error", ""))[:300]
     if pending:
         next_step = "Recover pending request results before any retry or mutation"
@@ -145,6 +154,9 @@ class ProjectMemory:
             identity = connection.execute("SELECT value FROM metadata WHERE key='project'").fetchone()
             if identity is None or Path(identity[0]).resolve() != self.root:
                 raise MemoryStoreError("Memory database belongs to another project")
+            if write:
+                connection.execute("CREATE TABLE IF NOT EXISTS task_history(task_id TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(task_id,seq))")
+                connection.execute("CREATE TABLE IF NOT EXISTS knowledge(knowledge_key TEXT PRIMARY KEY, kind TEXT NOT NULL, scope TEXT NOT NULL, payload TEXT NOT NULL, source_task_id TEXT NOT NULL, source_seq INTEGER NOT NULL)")
             yield connection
             if write:
                 connection.commit()
@@ -167,7 +179,50 @@ class ProjectMemory:
             row = db.execute("SELECT checkpoint FROM tasks WHERE task_id=?", (task_id,)).fetchone()
             if row is None:
                 raise FileNotFoundError("Task checkpoint not found: " + task_id)
-            return json.loads(row[0])
+            return self._hydrate(db, task_id, json.loads(row[0]))
+
+    def _hydrate(self, db, task_id, state):
+        counts = state.pop('indexed_evidence', None)
+        if counts is not None:
+            for key, table in (('events', 'events'), ('history', 'task_history')):
+                rows = db.execute("SELECT payload FROM " + table + " WHERE task_id=? ORDER BY seq LIMIT ?", (task_id, counts[key])).fetchall()
+                if len(rows) != counts[key]:
+                    raise MemoryStoreError('Incomplete indexed evidence')
+                state[key] = [json.loads(row[0]) for row in rows]
+        return state
+
+    def lineage_handoff(self, task_id, max_turns=8):
+        """Addressable turn lineage, newest first, with bounded evidence summaries."""
+        if not 1 <= max_turns <= 32:
+            raise ValueError('Invalid lineage limit')
+        turns, seen = [], set()
+        while task_id and task_id not in seen and len(turns) < max_turns:
+            seen.add(task_id)
+            state = self.load_checkpoint(task_id)
+            turns.append(self.handoff(task_id, max_chars=1800))
+            task_id = state.get('parent_task_id')
+        return {'turns': turns, 'older_task_id': task_id, 'truncated': bool(task_id)}
+
+    def record_knowledge(self, key, text, *, kind, scope, source_task_id, source_seq):
+        """Explicit host/operator knowledge, always retaining its evidence address."""
+        if kind not in {'convention', 'rejected_approach'} or not all(isinstance(v, str) and v.strip() for v in (key, text, scope)):
+            raise ValueError('Knowledge requires kind, key, text and scope')
+        if len(text) > 4096 or len(scope) > 256 or len(key) > 128:
+            raise ValueError('Knowledge exceeds budget')
+        with self.connection(write=True) as db:
+            if not db.execute('SELECT 1 FROM events WHERE task_id=? AND seq=?', (source_task_id, source_seq)).fetchone():
+                raise ValueError('Knowledge requires an archived source event')
+            db.execute('INSERT OR REPLACE INTO knowledge VALUES (?,?,?,?,?,?)',
+                       (key + '|' + scope, kind, scope, encoded({'key': key, 'text': text}), source_task_id, source_seq))
+
+    def knowledge(self, scope):
+        if not self.path.is_file():
+            return []
+        with self.connection() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge'").fetchone():
+                return []
+            return [dict(json.loads(r['payload']), kind=r['kind'], scope=r['scope'], source_task_id=r['source_task_id'], source_seq=r['source_seq'])
+                    for r in db.execute('SELECT * FROM knowledge WHERE scope=? ORDER BY rowid DESC LIMIT 16', (scope,))]
 
     def task_ids(self):
         if not self.path.is_file():
@@ -178,7 +233,10 @@ class ProjectMemory:
     def handoff(self, task_id, max_chars=1100):
         if type(max_chars) is not int or max_chars < 512:
             raise ValueError("Handoff budget must be at least 512 characters")
-        summary = working_summary(self.load_checkpoint(task_id))
+        with self.connection() as db:
+            row = db.execute('SELECT payload FROM summaries WHERE task_id=? ORDER BY version DESC LIMIT 1',
+                             (task_id,)).fetchone()
+        summary = json.loads(row[0]) if row else working_summary(self.load_checkpoint(task_id))
         summary["task"] = summary["task"][:120]
         summary["error"] = summary["error"][:160]
         while len(encoded(summary)) > max_chars:
@@ -205,34 +263,66 @@ class ProjectMemory:
         with self.connection(write=True) as db:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('legacy_imported', ?)", (now(),))
 
-    def save(self, state):
+    def save(self, state, *, incremental=False):
         if Path(state["project"]).resolve() != self.root:
             raise MemoryStoreError("Checkpoint belongs to another project")
         from .recovery import restore_probes
         try:
-            restore_probes(state["criteria"], state["events"], state["task"], state.get("probe_overrides"))
+            if not incremental:
+                restore_probes(state["criteria"], state["events"], state["task"], state.get("probe_overrides"))
         except ValueError as exc:
             raise MemoryStoreError(str(exc)) from exc
         identifier = state["task_id"]
         with self.connection(write=True) as db:
             old = db.execute("SELECT checkpoint FROM tasks WHERE task_id=?", (identifier,)).fetchone()
-            old_state = json.loads(old[0]) if old else None
+            header = json.loads(old[0]) if old else None
+            fast = incremental and header is not None and 'indexed_evidence' in header
+            counts = header.get('indexed_evidence', {}) if header else {}
+            old_state = header if fast else (self._hydrate(db, identifier, header) if header else None)
             if old_state:
                 if (old_state["task"] != state["task"] or old_state["read_only"] != state["read_only"] or
-                        old_state.get("verify") != state.get("verify") or (old_state["criteria"] and old_state["criteria"] != state["criteria"])):
+                        old_state.get("verify") != state.get("verify") or (old_state["criteria"] and old_state["criteria"] != state["criteria"][:len(old_state["criteria"])])):
                     raise MemoryStoreError("Original task and fixed criteria cannot be overwritten")
-                if state["events"][:len(old_state["events"])] != old_state["events"]:
+                if not fast and state["events"][:len(old_state["events"])] != old_state["events"]:
                     raise MemoryStoreError("Recorded events cannot be rewritten")
+            checkpoint = {k: v for k, v in state.items() if k not in {'events', 'history'}}
+            checkpoint['indexed_evidence'] = {k: len(state[k]) for k in ('events', 'history')}
             db.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at, checkpoint=excluded.checkpoint",
-                       (identifier, state["task"], state["status"], state.get("parent_task_id"), now(), encoded(state)))
-            if not old_state or not old_state["criteria"]:
+                       (identifier, state["task"], state["status"], state.get("parent_task_id"), now(), encoded(checkpoint)))
+            if not old_state or len(state["criteria"]) > len(old_state["criteria"]):
                 for position, criterion in enumerate(state["criteria"]):
                     db.execute("INSERT OR IGNORE INTO criteria VALUES (?,?,?,?)", (identifier, position, criterion["id"], encoded(criterion)))
-            start = len(old_state["events"]) if old_state else 0
+            start = counts['events'] if fast else len(old_state['events']) if old_state else 0
+            if len(state['events']) < start or len(state['history']) < counts.get('history', 0):
+                raise MemoryStoreError('Evidence prefix cannot shrink')
             for seq, event in enumerate(state["events"][start:], start):
                 db.execute("INSERT INTO events VALUES (?,?,?,?)", (identifier, seq, event.get("kind", "unknown"), encoded(event)))
                 self.index_event(db, identifier, seq, event)
-            summary = working_summary(state)
+                self._consolidate(db, identifier, seq, event, state.get("knowledge_scope"))
+            old_history = old_state.get('history', []) if old_state and 'indexed_evidence' in json.loads(old[0]) else []
+            history_start = counts['history'] if fast else 0
+            for seq in range(history_start, len(state['history'])):
+                item = state['history'][seq]
+                if seq >= len(old_history) or old_history[seq] != item:
+                    db.execute('INSERT OR REPLACE INTO task_history VALUES (?,?,?)', (identifier, seq, encoded(item)))
+            if old_history and len(old_history) > len(state['history']):
+                db.execute('DELETE FROM task_history WHERE task_id=? AND seq>=?', (identifier, len(state['history'])))
+            summary_state = state
+            if fast and state['status'] == 'running' and len(state['events']) > 32:
+                summary_state = dict(state, events=state['events'][-32:], history=state['history'][-8:])
+            summary = working_summary(summary_state)
+            if summary_state is not state:
+                offset = len(state['events']) - len(summary_state['events'])
+                for entry in summary['done'] + summary['failed']:
+                    entry['seq'] += offset
+                summary['archive']['events'] = len(state['events'])
+                summary['counts_since_seq'] = offset
+                summary['details_in_archive'] = True
+                control = state.get('control') or {}
+                if 'pending_requests' in control:
+                    summary['pending_requests'] = list(control['pending_requests'])[:4]
+                if 'confirmed_changes' in control:
+                    summary['changed_objects'] = list(control['confirmed_changes'])[:6]
             last_step = next((event.get("step", {}) for event in reversed(state["events"]) if event.get("kind") == "agent_step"), None)
             if last_step:
                 summary["last_step"] = {"status": last_step.get("status"), "reason": str(last_step.get("reason", ""))[:300],
@@ -241,6 +331,24 @@ class ProjectMemory:
             payload = encoded(summary)
             if previous is None or previous[1] != payload:
                 db.execute("INSERT INTO summaries VALUES (?,?,?,?)", (identifier, 1 if previous is None else previous[0] + 1, now(), payload))
+
+    def _consolidate(self, db, task_id, seq, event, scope):
+        # Only host-validated events become durable knowledge. Scene observations stay facts.
+        if not isinstance(scope, str) or not scope or len(scope) > 256:
+            return
+        kind = event.get('kind')
+        if kind == 'project_instructions' and event.get('sha256'):
+            key, category = 'instructions:' + str(event.get('source')), 'convention'
+            text = str(event.get('convention') or ('Instruction source ' + str(event.get('source')))) + ' sha256=' + event['sha256']
+        elif kind in {'dimension_plan_rejected', 'policy_rejected', 'recovery_rejected'}:
+            text = str(event.get('error') or event.get('errors') or '')[:2000]
+            key = 'rejected:' + hashlib.sha256(text.encode()).hexdigest()[:32]
+            category = 'rejected_approach'
+        else:
+            return
+        if text:
+            db.execute('INSERT OR REPLACE INTO knowledge VALUES (?,?,?,?,?,?)',
+                       (key + '|' + scope, category, scope, encoded({'key': key, 'text': text}), task_id, seq))
 
     def index_event(self, db, task_id, seq, event):
         if event.get("kind") == "unreal_request":
@@ -272,7 +380,7 @@ class ProjectMemory:
                 if command is None or is_mutating(command) or not item["success"] or item.get("skipped") or command["action"].startswith("system."):
                     continue
                 args = command.get("arguments", {})
-                target = next((args[key] for key in ("asset", "material", "material_instance", "blueprint", "object", "path") if isinstance(args.get(key), str)), "level:current" if command["action"] == "level.inspect" else encoded(args))
+                target = next((args[key] for key in ("asset", "material", "material_instance", "blueprint", "object", "path") if isinstance(args.get(key), str)), encoded(args))
                 key = hashlib.sha256((command["action"] + "|" + target).encode()).hexdigest()
                 db.execute("INSERT OR REPLACE INTO facts VALUES (?,?,?,?,?,?,?,?,?)",
                            (key, command["action"], target, encoded(item.get("data", {})), task_id, seq, item["id"],
@@ -398,9 +506,9 @@ class ProjectMemory:
             if exclude_task_id:
                 summary_filter += "AND t.task_id<>? "
                 summary_parameters.append(exclude_task_id)
-            summary_rows = db.execute("SELECT t.checkpoint FROM summaries s JOIN tasks t ON t.task_id=s.task_id WHERE s.version=(SELECT MAX(version) FROM summaries WHERE task_id=s.task_id) " +
+            summary_rows = db.execute("SELECT s.payload FROM summaries s JOIN tasks t ON t.task_id=s.task_id WHERE s.version=(SELECT MAX(version) FROM summaries WHERE task_id=s.task_id) " +
                                       summary_filter + "ORDER BY t.updated_at DESC LIMIT 1", summary_parameters).fetchall()
-            packet["summaries"] = [working_summary(json.loads(row[0])) for row in summary_rows]
+            packet["summaries"] = [json.loads(row[0]) for row in summary_rows]
             if event_seq is None and (task_id or terms):
                 event_filter = "task_id=?" if task_id else " OR ".join("casefold(payload) LIKE ?" for _ in terms)
                 event_parameters = (task_id,) if task_id else tuple("%" + term.casefold() + "%" for term in terms)
@@ -414,9 +522,15 @@ class ProjectMemory:
             condition = " OR ".join("(casefold(f.target) LIKE ? OR casefold(f.action) LIKE ? OR casefold(t.task) LIKE ? OR t.task_id LIKE ?)" for _ in terms)
             parameters = ["%" + term.casefold() + "%" for term in terms for _ in range(4)]
             sql = "SELECT f.* FROM facts f JOIN tasks t ON t.task_id=f.source_task_id "
-            rows = db.execute(sql + ("WHERE " + condition if terms else "") + " ORDER BY f.rowid DESC LIMIT 4", parameters).fetchall()
-            if not rows and terms:
-                rows = db.execute(sql + "ORDER BY f.rowid DESC LIMIT 2").fetchall()
+            filters = ["(" + condition + ")"] if terms else []
+            if task_id:
+                filters.append("t.task_id=?")
+                parameters.append(task_id)
+            if exclude_task_id:
+                filters.append("t.task_id<>?")
+                parameters.append(exclude_task_id)
+            where = "WHERE " + " AND ".join(filters) if filters else ""
+            rows = db.execute(sql + where + " ORDER BY f.rowid DESC LIMIT 4", parameters).fetchall()
             if event_seq is not None:
                 rows = []
             for row in rows:

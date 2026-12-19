@@ -28,6 +28,42 @@ def resolve_task_id(project, selector=None, *, tasks=None):
     return matches[0]
 
 
+def context_report(project, selector=None):
+    """Show request provenance without printing prompts, responses or hook payloads."""
+    state = load_task(project, resolve_task_id(project, selector))
+    events = state.get('events', [])
+    start = max((i for i, e in enumerate(events) if e.get('kind') == 'host_build'), default=0)
+    events = events[start:]
+    snapshots = [e for e in events if e.get('kind') == 'context_snapshot']
+    requests = [e for e in events if e.get('kind') == 'model_request']
+    lines = [f"Задача {state['task_id']} · запросов {len(requests)} · снимков {len(snapshots)}"]
+    if not snapshots:
+        if requests:
+            lines.append(f"Последний запрос ≈ {requests[-1].get('estimated_input_tokens', '?')} токенов")
+        lines.append('Детальный снимок отсутствует.')
+    else:
+        last = snapshots[-1]
+        lines.append(f"Окно {last['window']} · резерв {last['reserve']} · ввод ≈ {last['before_estimated_tokens']} → {last['estimated_input_tokens']}")
+        for part in sorted(last['sections'], key=lambda p: -p['estimated_tokens']):
+            suffix = ' · закреплено' if part['pinned'] else ''
+            if part.get('stale_records'):
+                suffix += f" · устарело {part['stale_records']}"
+            lines.append(f"{_text(part['id'], 60)} · {_text(part['source'], 60)} · приоритет {part['priority']} · ≈ {part['estimated_tokens']}{suffix}")
+        if last.get('omitted_sections'):
+            lines.append('Исключено · ' + ', '.join(_text(k, 60) for k in last['omitted_sections']))
+    for event in events:
+        if event.get('kind') == 'skill_selection':
+            lines.append('Скиллы · ' + (', '.join(_text(s['name']) for s in event['active']) or 'нет'))
+            for name, reason in event.get('skipped', {}).items():
+                lines.append(f"Пропущен {_text(name, 64)} · {_text(reason)}")
+    runs = [e for e in events if e.get('kind') == 'hook_result']
+    for run in runs:
+        if not run.get('success'):
+            lines.append(f"Ошибка хука · {_text(run.get('event'))} · {_text(run.get('name'))}")
+    lines.append(f"Вызовов хуков {len(runs)} · ошибок {sum(not e.get('success') for e in runs)}")
+    return '\n'.join(lines)
+
+
 def format_tasks(tasks, *, active=None):
     if not tasks:
         return "Сохранённых задач пока нет."
@@ -49,6 +85,13 @@ def format_task(state):
     lines = ["Задача " + state["task_id"], _text(state["task"], 1200),
              "Статус: {} | этап: {} | результат: {}".format(
                  status, _text(report.get("phase") or "—"), _text(report.get("outcome") or "—"))]
+    plan = state.get("active_plan")
+    if plan:
+        lines.append(f"План · версия {plan['revision']} · {_text(plan['reason'])}")
+        for index, item in enumerate(plan["items"], 1):
+            lines.append(f"{index}. {_text(item['status'])} · {_text(item['title'])} · {', '.join(item['checks'])}")
+            if item.get('evidence'):
+                lines.append("   События проверки · " + ", ".join(map(str, item['evidence'])))
     if state.get("parent_task_id"):
         lines.append("Предыдущая задача: " + _text(state["parent_task_id"]))
     if report.get("proposal"):

@@ -16,7 +16,7 @@ class ApprovalStop(Exception):
                          else "Awaiting operator review before execution")
 
 
-def review_batch(document, criteria, mode, approve, emit):
+def review_batch(document, criteria, mode, approve, emit, *, plan=None):
     if mode == "auto" or document.get("dry_run"):
         return
     commands = document["commands"]
@@ -25,6 +25,11 @@ def review_batch(document, criteria, mode, approve, emit):
         return
     proposal = {"commands": copy.deepcopy(commands), "write_ids": writes,
                 "criteria": copy.deepcopy(criteria), "batch_id": signature(commands)}
+    if plan:
+        proposal["plan_revision"] = plan["revision"]
+        proposal["milestone"] = next((i["title"] for i in plan["items"] if i["status"] == "active"), None)
+        proposal["plan_hash"] = signature(plan)
+        proposal["batch_id"] = signature([commands, proposal["plan_hash"]])
     emit({"kind": "approval_requested", "mode": mode, "proposal": proposal})
     if mode != "review" or approve is None:
         raise ApprovalStop("approval_required", proposal)
@@ -41,8 +46,13 @@ def approve_once(state, batch_id):
     """Grant one matching batch in a specific pending task. Never execute stored JSON."""
     report = state["report"]
     expected = report.get("proposal", {})
+    signed = expected.get("commands")
+    if "plan_hash" in expected:
+        if signature(state.get("active_plan")) != expected["plan_hash"]:
+            raise ValueError("Plan changed since approval was requested")
+        signed = [signed, expected["plan_hash"]]
     if (report.get("phase") != "approval_required" or not batch_id
-            or expected.get("batch_id") != batch_id or signature(expected.get("commands")) != batch_id):
+            or expected.get("batch_id") != batch_id or signature(signed) != batch_id):
         raise ValueError("Approval must match the pending task's full batch_id")
     consumed = False
 

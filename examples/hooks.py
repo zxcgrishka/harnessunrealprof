@@ -6,7 +6,13 @@ from pathlib import Path
 
 def main():
     payload = json.load(sys.stdin)
-    if sys.argv[1] == "guard":
+    if sys.argv[1] == "units":
+        print(json.dumps({"context": {"world_unit": "cm", "meters_to_cm": 100,
+                                      "standard_cylinder_diameter_cm": 100}}))
+    elif sys.argv[1] == "limit":
+        count = sum(c["action"] == "level.create_primitive" for c in payload["document"]["commands"])
+        print(json.dumps({"allow": count <= 6, "reason": "Demo policy allows up to six primitives per batch"}))
+    elif sys.argv[1] == "guard":
         denied = {"object.call", "backend.operation", "recipe.execute"}
         actions = [c["action"] for c in payload["document"]["commands"] if c["action"] in denied]
         print(json.dumps({"allow": not actions, "reason": "Generic calls are disabled by local policy: " + ", ".join(actions)}))

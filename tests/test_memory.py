@@ -17,6 +17,59 @@ from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA
 
 
 class MemoryTests(unittest.TestCase):
+    def test_incremental_storage_and_final_checkpoint_compatibility(self):
+        from unreal_harness.task_store import save_task
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            memory, state = ProjectMemory(root), self.state(root)
+            state['status'] = 'running'
+            state['events'] = [{'kind': 'note', 'value': 'x' * 4000}]
+            path = save_task(root, state)
+            journal = path.with_suffix('.jsonl')
+            previous = journal.read_bytes()
+            state['events'].append({'kind': 'note', 'value': 'next'})
+            save_task(root, state)
+            self.assertTrue(journal.read_bytes().startswith(previous))
+            self.assertNotIn('events', json.loads(path.read_text(encoding="utf8")))
+            self.assertEqual(load_task(root, state['task_id']), state)
+            memory.save(state)
+            with memory.connection() as db:
+                checkpoint = json.loads(db.execute('SELECT checkpoint FROM tasks').fetchone()[0])
+            self.assertNotIn('events', checkpoint)
+            self.assertEqual(memory.load_checkpoint(state['task_id']), state)
+            state['status'] = 'stopped'
+            save_task(root, state)
+            self.assertEqual(json.loads(path.read_text(encoding="utf8")), state)
+
+    def test_lineage_and_explicit_scoped_knowledge_keep_evidence_addresses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            memory, first = ProjectMemory(root), self.state(root)
+            first['events'] = [{'kind': 'operator_decision', 'text': 'Use centimeters'}]
+            memory.save(first)
+            second = self.state(root, 'b' * 32)
+            second['parent_task_id'] = first['task_id']
+            memory.save(second)
+            chain = memory.lineage_handoff(second['task_id'])
+            self.assertEqual([t['task_id'] for t in chain['turns']], [second['task_id'], first['task_id']])
+            memory.record_knowledge('units', 'Use centimeters', kind='convention', scope='main:Map',
+                                    source_task_id=first['task_id'], source_seq=0)
+            self.assertEqual(memory.knowledge('main:Map')[0]['source_seq'], 0)
+            self.assertEqual(memory.knowledge('other:Map'), [])
+            with self.assertRaises(ValueError):
+                memory.record_knowledge('fake', 'unsupported', kind='convention', scope='main:Map',
+                                        source_task_id=first['task_id'], source_seq=9)
+
+    def test_handoff_rechecks_after_mutation_and_preserves_report_authority(self):
+        from unreal_harness.memory import working_summary
+        state = self.state(Path('.').resolve())
+        state['criteria'] = copy.deepcopy(CRITERIA)
+        state['history'] = [{'phase': 'acceptance', 'checks': [{'id': c['id'], 'success': True} for c in CRITERIA]},
+                            {'document': {'commands': [{'id': 'edit', 'action': 'content.create_folder', 'arguments': {'path': '/Game/New'}}]}}]
+        self.assertEqual(working_summary(state)['remaining_criteria'], [c['id'] for c in CRITERIA])
+        state['report'] = {'remaining_checks': ['host_dimensions']}
+        self.assertEqual(working_summary(state)['remaining_criteria'], ['host_dimensions'])
+
     def test_handoff_distinguishes_results_failures_pending_and_next_step(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,0 +1,226 @@
+"""Deterministic context assembly, provenance and bounded evidence selection."""
+import copy
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+
+from .observability import estimate_tokens
+
+PINNED = frozenset({'requested_evidence', 'active_plan', 'compaction', 'task', 'criteria', 'critical_state', 'confirmed_changes', 'completed_changes',
+                    'pending_proposal', 'project_conventions', 'capability_resolution', 'stage', 'phase'})
+PRIORITIES = {'catalog': 90, 'available_mutations': 90, 'inspection_tools': 90,
+              'observations': 75, 'history': 75, 'previous_task': 70, 'recovery': 90,
+              'context_extensions': 65, 'memory': 45, 'working_summary': 45,
+              'workflow_skills': 50, 'tool_directory': 20, 'examples': 10}
+
+
+class ContextBudgetExceeded(ValueError):
+    def __init__(self, snapshot):
+        self.snapshot = snapshot
+        super().__init__('Input estimate {} + reserve {} exceeds context budget {}; no request submitted'.format(
+            snapshot.estimated_tokens, snapshot.reserve, snapshot.window))
+
+
+@dataclass
+class ContextSnapshot:
+    request: dict
+    context: dict
+    estimated_tokens: int
+    before_tokens: int
+    window: int
+    reserve: int
+    sections: list
+    omitted: list
+
+    def metrics(self):
+        # Content and credentials never enter the context diagnostic event.
+        return {'kind': 'context_snapshot', 'estimated_input_tokens': self.estimated_tokens,
+                'before_estimated_tokens': self.before_tokens, 'window': self.window,
+                'reserve': self.reserve, 'compacted': self.before_tokens != self.estimated_tokens,
+                'sections': copy.deepcopy(self.sections), 'omitted_sections': list(self.omitted),
+                'token_count_method': 'UTF-8 bytes / 2 estimate'}
+
+    def parts(self):
+        return {'system_instructions': estimate_tokens([m for m in self.request['messages'] if m['role'] == 'system']),
+                'task_state': estimate_tokens({k: v for k, v in self.context.items()
+                                              if k not in {'catalog', 'history', 'observations', 'tool_directory', 'tool_help', 'examples'}}),
+                'tools_and_schema': estimate_tokens({'catalog': self.context.get('catalog'),
+                    'wire_schema': self.request.get('response_format'), 'tool_help': self.context.get('tool_help')}),
+                'observations': estimate_tokens({k: self.context.get(k) for k in ('history', 'observations')})}
+
+
+class ContextManager:
+    """Keep requirements and tool schemas intact, reducing optional evidence first.
+
+    Observation reducers preserve engine-specific values. The manager owns budgets,
+    ordering and diagnostics, while adapters supply their lossless projections.
+    """
+    def __init__(self, *, project_observations, summarize_previous):
+        self.project_observations = project_observations
+        self.summarize_previous = summarize_previous
+
+    @staticmethod
+    def _priority(key):
+        return 100 if key in PINNED else PRIORITIES.get(key, 60)
+
+    @staticmethod
+    def _rank_observation(item, task, index):
+        text = json.dumps(item, ensure_ascii=False).casefold()
+        terms = set(re.findall(r'[\w/]{4,}', task.casefold()))
+        relevant = sum(term in text for term in terms)
+        epoch, current = item.get('mutation_epoch'), item.get('current_mutation_epoch')
+        fresh = epoch is None or current is None or epoch == current
+        return (fresh, relevant, index)
+
+    def build(self, request, profile, *, before_compaction=None, after_compaction=None, disable_compaction=False):
+        request = copy.deepcopy(request)
+        messages = request.get('messages', [])
+        try:
+            context = json.loads(messages[1]['content']) if len(messages) > 1 else {}
+            context = context if isinstance(context, dict) else {}
+        except (ValueError, TypeError):
+            context = {}
+        original = copy.deepcopy(context)
+        window = min(profile['context_budget'], profile.get('server_context') or profile['context_budget'])
+        reserve = max(profile['response_reserve'], profile['max_output_tokens'])
+        omitted = []
+
+        def tokens():
+            if len(messages) > 1 and original:
+                messages[1]['content'] = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
+            return estimate_tokens({'messages': messages, 'response_format': request.get('response_format')})
+
+        before = tokens()
+        if before + reserve > window and not disable_compaction:
+            if before_compaction:
+                before_compaction({'estimated_input_tokens': before, 'window': window, 'reserve': reserve})
+            for key in ('history', 'observations'):
+                if key in context:
+                    context[key] = self.project_observations(context[key], task=context.get('task', ''), criteria=context.get('criteria', []))
+            if context.get('previous_task'):
+                context['previous_task'] = self.summarize_previous(context['previous_task'])
+            if context.get('stage') == 'criteria' and isinstance(context.get('catalog'), list):
+                for probe in context['catalog']:
+                    if isinstance(probe, dict) and probe.get('result_fields'):
+                        probe.pop('description', None)
+            # Explicit policy protects task, fixed criteria, command schemas and identity.
+            for key in sorted(context, key=self._priority):
+                if tokens() + reserve <= window:
+                    break
+                if key in PINNED or key in {'catalog', 'available_mutations', 'inspection_tools', 'history', 'observations', 'previous_task', 'recovery', 'context_extensions'}:
+                    continue
+                if key == 'session_lineage' and context.get(key):
+                    context[key] = {'turns': [{'task_id': t['task_id']} for t in context[key]['turns'] if 'task_id' in t],
+                                    'truncated': True}
+                    omitted.append('session_lineage.details')
+                if key in {'memory', 'working_summary'}:
+                    context[key] = {'notice': 'Historical details remain in the project archive; retrieve exact facts with recall.'}
+                elif key in {'examples', 'tool_directory', 'workflow_skills', 'other_verification_tools', 'archive_references', 'existing_actor_labels', 'observed_actor_classes'}:
+                    context.pop(key)
+                    omitted.append(key)
+            # Evict low-relevance or stale evidence only after reducing its pages.
+            for key in ('history', 'observations'):
+                if tokens() + reserve <= window:
+                    break
+                rows = context.get(key)
+                if not isinstance(rows, list):
+                    continue
+                candidates = [(i, row) for i, row in enumerate(rows) if isinstance(row, dict)]
+                ranking = sorted(candidates, key=lambda pair: self._rank_observation(pair[1], context.get('task', ''), pair[0]))
+                removed = set()
+                for index, _ in ranking:
+                    if tokens() + reserve <= window or len(rows) - len(removed) <= 1:
+                        break
+                    removed.add(index)
+                    context[key] = [row for i, row in enumerate(rows) if i not in removed] + [
+                        {'truncated': True, 'omitted_evidence': len(removed),
+                         'notice': 'Evidence omitted for budget. Full observations remain in the archive; omission is not absence.'}]
+                if removed:
+                    omitted.append(key + '.evidence')
+        estimated = tokens()
+        sections = []
+        for key, value in context.items():
+            evidence = value if key in {'history', 'observations'} and isinstance(value, list) else []
+            stale = sum(isinstance(row, dict) and row.get('mutation_epoch') is not None
+                        and row.get('current_mutation_epoch') is not None
+                        and row['mutation_epoch'] != row['current_mutation_epoch'] for row in evidence)
+            source = {'task': 'user_request', 'criteria': 'fixed_acceptance',
+                      'critical_state': 'fixed_requirements', 'memory': 'project_memory',
+                      'previous_task': 'task_archive', 'project_conventions': 'project_instructions',
+                      'catalog': 'tool_registry', 'workflow_skills': 'built_in_skills',
+                      'context_extensions': 'skills_and_hooks'}.get(key, 'unreal_observation' if evidence else 'host_state')
+            sections.append({'id': key, 'source': source,
+                             'priority': self._priority(key), 'pinned': key in PINNED,
+                             'estimated_tokens': estimate_tokens(value), 'stale_records': stale,
+                             'freshness': 'historical' if key in {'memory', 'previous_task', 'working_summary'} else
+                                          ('requires_recheck' if stale else 'current_task'),
+                             'digest': hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]})
+        extensions = context.get('context_extensions')
+        if isinstance(extensions, dict):
+            for key, value in extensions.items():
+                sections.append({'id': 'context_extensions.' + key,
+                                 'source': 'project_skills' if key == 'skills' else 'lifecycle_hook',
+                                 'priority': PRIORITIES['context_extensions'], 'pinned': False,
+                                 'estimated_tokens': estimate_tokens(value), 'freshness': 'reference',
+                                 'stale_records': 0})
+        snapshot = ContextSnapshot(request, context, estimated, before, window, reserve, sections, omitted)
+        if before + reserve > window and not disable_compaction and after_compaction:
+            after_compaction(snapshot.metrics())
+        if estimated + reserve > window:
+            raise ContextBudgetExceeded(snapshot)
+        return snapshot
+
+
+class SessionCompactor:
+    """Install a local replacement history with durable addresses and protected decisions."""
+    def compact(self, state, *, keep=6, previous=None):
+        if type(keep) is not int or keep < 2:
+            raise ValueError('Compaction must retain at least two recent records')
+        history, events = state.get('history', []), state.get('events', [])
+        boundary = max(0, len(history) - keep)
+        previous_boundary = (previous or {}).get('history_offset', 0)
+        if boundary <= previous_boundary:
+            return previous
+        pending, changes, decisions = {}, set(), []
+        for seq, event in enumerate(events):
+            if event.get('kind') == 'unreal_request' and not event['document'].get('dry_run'):
+                pending[event['document'].get('run_id')] = seq
+            elif event.get('kind') == 'unreal_response':
+                pending.pop(event.get('request_id'), None)
+                changes.update(event.get('result', {}).get('changed_objects', []))
+            elif event.get('kind') == 'approval_decision':
+                decisions.append({'seq': seq, 'batch_id': event['batch_id'], 'approved': event['approved']})
+        protected = {'task': state['task'], 'criteria': copy.deepcopy(state.get('criteria', [])),
+                     'authority': copy.deepcopy(state.get('authority')), 'plan': copy.deepcopy(state.get('active_plan')),
+                     'pending_requests': pending, 'confirmed_changes': sorted(changes), 'approvals': decisions,
+                     'remaining_checks': copy.deepcopy(state.get('report', {}).get('remaining_checks', []))}
+        return {'version': (previous or {}).get('version', 0) + 1, 'history_offset': boundary,
+                'archive_task_id': state['task_id'], 'source_event_count': len(events),
+                'protected': protected, 'source_sha256': hashlib.sha256(json.dumps(
+                    protected, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
+                'method': 'local_deterministic'}
+
+    def context(self, state, *, keep=6, previous=None):
+        boundary = self.compact(state, keep=keep, previous=previous)
+        offset = (boundary or {}).get('history_offset', 0)
+        return {'history': copy.deepcopy(state.get('history', [])[offset:]), 'compaction': boundary}
+
+
+def knowledge_scope(project, capabilities):
+    """Only share historical hints inside a known checkout and Editor world."""
+    from .task_store import project_root
+    root = project_root(project)
+    world = capabilities.get('editor_world')
+    process = capabilities.get('editor_process')
+    if not world or not process:
+        return None
+    head = root / '.git' / 'HEAD'
+    try:
+        branch = head.read_text(encoding='utf8').strip()
+        ref = branch.removeprefix('ref: ')
+        if ref.startswith('refs/heads/') and '..' not in ref:
+            branch += (root / '.git' / ref).read_text(encoding='utf8').strip()
+    except OSError:
+        branch = str(root)
+    return hashlib.sha256(json.dumps([branch, world, process, capabilities.get('contract_fingerprint')]).encode()).hexdigest()
