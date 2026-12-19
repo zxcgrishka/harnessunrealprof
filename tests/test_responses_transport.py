@@ -71,10 +71,11 @@ class ResponsesTests(unittest.TestCase):
 
     def test_expired_account_refreshes_only_once(self):
         planner = OpenAICompatiblePlanner(model='test', endpoint='https://api.example/v1', profile={'oauth_account': 'work'})
+        expired = HTTPError('https://api.example', 401, 'expired', {}, io.BytesIO())
         with patch('unreal_harness.oauth.account_token', side_effect=['expired', 'new']) as token, \
-                patch('unreal_harness.providers.urlopen', side_effect=[HTTPError('https://api.example', 401, 'expired', {}, None),
-                                                                      io.BytesIO(b'{}')]) as send:
+                patch('unreal_harness.providers.urlopen', side_effect=[expired, io.BytesIO(b'{}')]) as send:
             planner._request(PAYLOAD, {})
+        self.assertTrue(expired.fp.closed)
         self.assertTrue(token.call_args.kwargs['force_refresh'])
         self.assertEqual(send.call_args.args[0].get_header('Authorization'), 'Bearer new')
 
@@ -92,10 +93,12 @@ class ResponsesTests(unittest.TestCase):
     def test_server_compaction_falls_back_to_local_state(self):
         planner = OpenAICompatiblePlanner(model='test', profile={'api_style': 'responses', 'compact_threshold': 5000})
         compacted = dict(BODY, output=[{'type': 'compaction', 'encrypted_content': 'opaque'}, CALL])
-        with patch.object(planner, '_read_response', side_effect=[compacted, HTTPError('url', 400, 'unsupported', {}, None), BODY]) as send:
+        unsupported = HTTPError('url', 400, 'unsupported', {}, io.BytesIO())
+        with patch.object(planner, '_read_response', side_effect=[compacted, unsupported, BODY]) as send:
             planner._request(PAYLOAD, {})
             self.assertEqual(planner._server_window[1]['encrypted_content'], 'opaque')
             planner._request(PAYLOAD, {})
+            self.assertTrue(unsupported.fp.closed)
             self.assertNotIn('context_management', send.call_args.args[0])
             self.assertNotIn('opaque', json.dumps(send.call_args.args[0]))
             self.assertIsNone(planner._server_window)

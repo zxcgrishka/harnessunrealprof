@@ -70,4 +70,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Redirected Windows output can default to a legacy code page in CI.
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())
