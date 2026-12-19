@@ -5,7 +5,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.reopen import verify_saved_state
+from unreal_harness.reopen import _inventory, verify_saved_state
 
 
 class ReopenTests(unittest.TestCase):
@@ -34,6 +34,10 @@ class ReopenTests(unittest.TestCase):
             'changed_objects': [], 'commands': [{'id': 'reopen_0', 'success': True,
                                                 'data': {'exists_on_disk': True}}]}))
         return types.SimpleNamespace(returncode=0)
+
+    def test_inventory_accepts_equivalent_root_spelling(self):
+        alias = self.root / 'Content' / '..'
+        self.assertEqual(_inventory(alias), _inventory(self.root.resolve()))
 
     def test_fresh_process_reads_clone_and_preserves_live_mailbox(self):
         with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \

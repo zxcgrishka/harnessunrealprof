@@ -31,7 +31,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
                 wrapper = Path(next(arg[8:] for arg in argv if arg.startswith('-script=')))
                 private_actions = wrapper.parent / 'actions.json'
                 self.assertEqual(actions.read_bytes(), b'old actions')
-                self.assertIn(str(executor).replace('\\', '\\\\'), wrapper.read_text())
+                self.assertIn(repr(str(executor.resolve())), wrapper.read_text(encoding="utf-8"))
                 document = json.loads(private_actions.read_text())
                 (wrapper.parent / 'result.json').write_text(json.dumps({'run_id': document['run_id'], 'success': True}))
                 return SimpleNamespace(returncode=0)

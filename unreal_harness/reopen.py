@@ -17,6 +17,8 @@ from .task_store import project_root
 
 
 def _inventory(root):
+    # Windows TEMP can use an 8.3 alias while resolved files use long names.
+    root = root.resolve()
     files = list(root.glob('*.uproject'))
     for folder in ('Content', 'Config', 'Plugins', 'Binaries', 'Source'):
         directory = root / folder
