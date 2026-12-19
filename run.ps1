@@ -10,13 +10,13 @@ param(
     [string]$ResumeTask,
     [string]$Answer,
     [string]$ApproveBatch,
-    [ValidateSet("auto", "review", "plan", "read-only")][string]$Permissions = "auto",
+    [ValidateSet("auto", "review", "plan", "read-only")][string]$Permissions = "review",
     [switch]$NoProjectInstructions,
     [switch]$Jsonl,
     [string]$Model,
     [string]$Endpoint,
     [string]$ApiKey,
-    [ValidateRange(1, 2147483647)][int]$Timeout = 60,
+    [ValidateRange(1, 2147483647)][int]$Timeout = 120,
     [ValidateRange(1, 2147483647)][int]$ModelTimeout = 300,
     [switch]$NoInstall,
     [switch]$NoEditor,
@@ -47,7 +47,7 @@ if ($Jsonl -and ($Json -or $Chat -or $SinglePass)) { throw "-Jsonl requires a ta
 if (($Jsonl -or $NoProjectInstructions -or $PSBoundParameters.ContainsKey("Permissions")) -and -not ($Prompt -or $ResumeTask -or $Chat)) {
     throw "Task options require -Prompt, -ResumeTask or -Chat"
 }
-if ($SinglePass -and ($Permissions -ne "auto" -or $NoProjectInstructions)) { throw "Operator controls require the task agent" }
+if ($SinglePass -and $NoProjectInstructions) { throw "Operator controls require the task agent" }
 if ($ResumeTask -and ($Chat -or $Prompt -or $Session -or $SinglePass -or $ReadOnly -or $VerifyJson)) {
     throw "-ResumeTask preserves saved settings and cannot be combined with -Prompt, -Session, -SinglePass, -ReadOnly or -VerifyJson"
 }
@@ -94,7 +94,7 @@ function Write-HarnessStatus([string]$Message) {
 Write-HarnessStatus "Project: $projectFile"
 Write-HarnessStatus "Harness: $repo"
 
-if (-not $NoInstall) {
+if (-not $NoInstall -and -not $ReadOnly -and $Permissions -notin @("plan", "read-only")) {
     $installArgs = @(
         (Join-Path $repo "scripts/install.py"),
         "--project", $projectFile,
@@ -110,7 +110,7 @@ if (-not $SkipValidation) {
     Invoke-Python @((Join-Path $repo "scripts/validate_install.py"), $projectRoot)
 }
 
-if (-not $NoEditor) {
+if (-not $NoEditor -and -not $ReadOnly -and $Permissions -notin @("plan", "read-only")) {
     if (-not $EditorPath) {
         $candidates = @(
             $env:UNREAL_EDITOR,

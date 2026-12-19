@@ -78,6 +78,54 @@ class World:
 
 
 class TaskAgentTests(unittest.TestCase):
+    def test_third_inspection_and_repeated_probe_recover_before_editing(self):
+        class ResearchPlanner(Planner):
+            probes = iter(["A", "B", "B", "C"])
+
+            def prepare_task(self, task, context):
+                path = next(self.probes, None)
+                if path is None:
+                    return super().prepare_task(task, context)
+                return {"status": "inspect", "goal": task, "criteria": [],
+                        "inspection": [command("content.list", {"path": "/Game/" + path})]}
+
+        planner = ResearchPlanner([RESEARCH, CREATE, FINISH])
+        agent = TaskAgent(World(), planner)
+        result = agent.run("create folder")
+        self.assertTrue(result["success"], result)
+        self.assertEqual(planner.preparation_context["inspection_rounds_remaining"], 3)
+        self.assertEqual(sum(e["kind"] == "inspection_repeated" for e in agent.events), 1)
+        self.assertEqual([h["document"]["commands"][0]["arguments"]["path"] for h in agent.history
+                          if h["phase"] == "criteria_inspection"], ["/Game/A", "/Game/B", "/Game/C"])
+
+    def test_last_inspection_requires_a_decision_in_provider_schema(self):
+        planner = OpenAICompatiblePlanner(model="test")
+        context = {"action_catalog": describe_contract(["level.inspect"]), "history": [],
+                   "inspection_rounds_remaining": 0}
+        def decide(instruction, payload, schema, validate):
+            self.assertEqual(payload["inspection_tools"], [])
+            self.assertNotIn("inspection", schema["properties"])
+            self.assertNotIn("inspect", schema["properties"]["status"]["enum"])
+            clarification = {"status": "clarify", "goal": "place platform", "criteria": [],
+                             "reason": "Where should the platform be placed?"}
+            validate(clarification)
+            return clarification
+        with patch.object(planner, "_structured", side_effect=decide):
+            self.assertEqual(planner.prepare_task("place platform", context)["status"], "clarify")
+
+    def test_inspection_cap_enforced_even_if_planner_ignores_it(self):
+        class EndlessPlanner(Planner):
+            def prepare_task(self, task, context):
+                path = "/Game/Probe" + str(len(context["history"]))
+                return {"status": "inspect", "goal": task, "criteria": [],
+                        "inspection": [command("content.list", {"path": path})]}
+
+        agent = TaskAgent(World(), EndlessPlanner([RESEARCH]), max_inspection_rounds=1)
+        result = agent.run("create folder")
+        self.assertEqual(result["phase"], "criteria_inspection")
+        self.assertEqual(sum(h["phase"] == "criteria_inspection" for h in agent.history), 1)
+        self.assertFalse(result["changed_objects"])
+
     def test_criteria_can_request_new_reads_but_cannot_edit_or_repeat_them(self):
         detail = command("content.list", {"path": "/Game/Target"}, "detail")
 

@@ -95,14 +95,14 @@ def build_document(args: argparse.Namespace) -> dict[str, Any]:
     else:
         raise ValueError("unknown command: {}".format(command_name))
     commands = [_command(action, arguments, command_name.replace("-", "_"))]
-    if getattr(args, "save", False):
-        commands.append({"id": "save", "action": "project.save", "depends_on": [commands[-1]["id"]], "arguments": {"save_level": True, "save_assets": True}})
+    if getattr(args, "save", False) and action.startswith("level."):
+        commands.append({"id": "save", "action": "project.save", "depends_on": [commands[-1]["id"]], "arguments": {"save_level": True, "save_assets": False}})
     return {"format_version": "1.0", "dry_run": False, "run_id": str(uuid.uuid4()), "commands": commands}
 
 
 def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--project", required=True, help="Unreal project root or .uproject path")
-    parser.add_argument("--timeout", type=_positive_timeout, default=30.0)
+    parser.add_argument("--timeout", type=_positive_timeout, default=120.0)
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -115,7 +115,7 @@ def make_parser() -> argparse.ArgumentParser:
         child = sub.add_parser(name); _common(child); return child
 
     startup = command("verify-startup")
-    startup.set_defaults(timeout=45.0)
+    startup.set_defaults(timeout=120.0)
     startup.add_argument("--world", required=True, help="Exact current map object path")
     startup.add_argument("--game-mode", required=True, help="Expected GameMode class path")
     startup.add_argument("--pawn", required=True, help="Expected possessed Pawn class path")
@@ -144,7 +144,7 @@ def make_parser() -> argparse.ArgumentParser:
     for name in ("ask", "resume", "chat"):
         p = command(name)
         if name == "ask":
-            p.add_argument("--preview", action="store_true", help="Validate a single-pass plan without executing it")
+            p.add_argument("--preview", action="store_true", help="Run the selected planner without applying any changes")
         if name == "resume":
             decision = p.add_mutually_exclusive_group()
             decision.add_argument("--approve-batch", help="Approve only the matching pending batch after fresh inspection")
@@ -156,7 +156,11 @@ def make_parser() -> argparse.ArgumentParser:
         output = p.add_mutually_exclusive_group()
         output.add_argument("--json", action="store_true", help="Print full machine-readable report instead of a summary")
         output.add_argument("--jsonl", action="store_true", help="Stream task events and the final report as JSON lines")
-        p.add_argument("--permissions", choices=MODES, default="auto", help="Operator policy for task-agent batches")
+        p.add_argument("--permissions", choices=MODES, default="review", help="Operator policy for task-agent batches")
+        p.add_argument("--system-policy", help="Explicit path to trusted operator SYSTEM.md")
+        p.add_argument("--instruction-scope", action="append", default=[], help="Project directory whose AGENTS.md ancestors apply")
+        p.add_argument("--team-json", type=_json_value, help="Reviewer assignments as a JSON array. Uses additional model requests.")
+        p.add_argument("--authority-json", help="Explicit task write scope JSON")
         p.add_argument("--no-project-instructions", action="store_true", help="Skip the Unreal project's AGENTS.md")
         p.add_argument("--read-only", action="store_true", help="Forbid any mutation or save in the generated plan")
         p.add_argument("--verify-json", help="Read-only verification document for tasks without automatic read-back")
@@ -165,7 +169,11 @@ def make_parser() -> argparse.ArgumentParser:
         p.add_argument("--max-steps", type=int, choices=range(2, 31), default=8)
         p.add_argument("--max-commands", type=int, choices=range(1, 201), default=80)
         p.add_argument("--task-timeout", type=_positive_timeout, default=900.0)
-        p.add_argument("--hooks", help="Explicit path to a local lifecycle hook configuration")
+        hook_options = p.add_mutually_exclusive_group()
+        hook_options.add_argument("--hooks", help="Explicit path to a trusted local lifecycle hook configuration")
+        hook_options.add_argument("--no-hooks", action="store_true", help="Disable hooks including saved resume hooks")
+        p.add_argument("--hooks-digest", help=argparse.SUPPRESS)
+        p.add_argument("--no-skills", action="store_true", help="Skip project SKILL.md instructions")
         p.add_argument("--single-pass", action="store_true", help="Use the original single-plan workflow")
         if name in {"ask", "chat"}:
             p.add_argument("--session", help="Task ID providing context for a new request")
@@ -422,6 +430,8 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments or arguments[0] == "start":
         from .interactive import launch
+        if transport_factory is FileExecutionTransport:
+            return launch(arguments[1:])
         return launch(arguments[1:] if arguments else [], cli_main=lambda values, **kwargs: main(values, transport_factory=transport_factory, **kwargs))
     parser = make_parser()
     try:
@@ -477,19 +487,19 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.command in {"ask", "resume", "chat"}:
-            if getattr(args, "preview", False):
-                args.single_pass = True
+            if args.system_policy and args.no_project_instructions:
+                raise ValueError('--system-policy cannot be combined with --no-project-instructions')
+            if getattr(args, "preview", False) and args.permissions != "read-only":
+                args.permissions = "plan"
             if args.command == "chat" and (args.single_pass or args.json or args.jsonl):
                 raise ValueError("Interactive chat requires the task agent and human-readable output")
-            if args.single_pass and (args.permissions != "auto" or args.jsonl):
-                raise ValueError("--permissions and --jsonl require the task agent")
+            if args.single_pass and args.jsonl:
+                raise ValueError("--jsonl requires the task agent")
             if args.command == "resume" and (args.single_pass or args.read_only or args.verify_json):
                 raise ValueError("Resume preserves stored settings; --single-pass, --read-only and --verify-json cannot override them")
             if args.command == "ask" and args.single_pass and args.session:
                 raise ValueError("--session requires the task agent")
-            if args.single_pass and args.hooks:
-                raise ValueError("--hooks requires the task agent")
-            hooks = Hooks.from_file(args.hooks) if args.hooks else None
+            hooks = Hooks.from_file(args.hooks, expected_digest=args.hooks_digest) if args.hooks else (Hooks() if args.no_hooks else None)
             project, checks = inspect_project(args.project, allow_runtime_drift=True)
             if any(check["status"] == "fail" for check in checks):
                 report = {"success": False, "phase": "preflight", "project": str(project), "checks": checks, "offline": True}
@@ -500,6 +510,7 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                 return 1
             transport = transport_factory(project, timeout=args.timeout)
             planner = OpenAICompatiblePlanner(endpoint=args.endpoint, model=args.model, api_key=args.api_key, timeout=args.llm_timeout, max_corrections=args.max_corrections, profile=args.model_profile)
+            planner.disable_skills = args.no_skills
             verification = json.loads(Path(args.verify_json).read_text(encoding="utf-8-sig")) if args.verify_json else None
             if args.jsonl:
                 def progress_callback(event):
@@ -512,8 +523,21 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                     raise ValueError("--approve-batch requires review permissions")
                 args.permissions = "review"
                 approve = approve_once(load_task(project, args.task_id), args.approve_batch)
-            agent = AgentRun(transport, planner) if args.single_pass else TaskAgent(transport, planner,
-                    permissions=args.permissions, approve=approve, project_instructions=not args.no_project_instructions,
+            from .project_instructions import load_authority
+            authority = load_authority(args.authority_json) if args.authority_json else None
+            policy_options = dict(system_policy=args.system_policy, scopes=args.instruction_scope, authority=authority)
+            if args.team_json is not None:
+                if args.single_pass or not isinstance(args.team_json, list) or not 1 <= len(args.team_json) <= 4:
+                    raise ValueError("--team-json requires 1..4 assignments in task mode")
+                from .delegation import model_snapshot_reviewer
+                def worker():
+                    return OpenAICompatiblePlanner(endpoint=planner.endpoint, model=planner.model,
+                        api_key=None if planner.profile.get("oauth_account") else planner.api_key, timeout=planner.timeout, profile=dict(planner.profile))
+                policy_options.update(review_assignments=args.team_json, snapshot_reviewer=model_snapshot_reviewer(worker))
+            agent = AgentRun(transport, planner, permissions=args.permissions, approve=approve, hooks=hooks,
+                             project_instructions=not args.no_project_instructions, **policy_options) if args.single_pass else TaskAgent(transport, planner,
+                    permissions=args.permissions, approve=approve, project_instructions=not args.no_project_instructions, **policy_options,
+                    max_inspection_rounds=(args.model_profile or {}).get('max_inspection_rounds', 6),
                     max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout, hooks=hooks, progress_callback=progress_callback)
             if args.command == "chat":
                 return _chat(args, agent, verification)
@@ -551,6 +575,11 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             result = delete_actor(transport, selector, _confirm_actor_deletion)
         else:
             document = build_document(args)
+            if args.command == 'set-property':
+                from .requirements import guard_writes
+                read = transport.submit({'commands': [{'id': 'identity', 'action': 'level.inspect',
+                                                        'arguments': {'actor_label': args.actor_label}}]})
+                guard_writes('set-property', document['commands'], [{'result': read}])
             if args.command == 'run-json':
                 from .action_contract import expand_document_recipes
                 if any(c.get('action') == 'level.delete_actor' for c in expand_document_recipes(document)[0]['commands']):

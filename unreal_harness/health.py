@@ -4,10 +4,10 @@ import json
 import os
 from pathlib import Path
 
+from .action_contract import expand_document_recipes, is_mutating, validate_document
+from .compatibility import validate_runtime
 from .execution import FileExecutionTransport, UnrealExecutionError, validate_response
 from .providers import ProviderError, list_models
-from .compatibility import validate_runtime
-from .action_contract import expand_document_recipes, is_mutating, validate_document
 
 
 def inspect_pending(root):
@@ -89,9 +89,9 @@ def inspect_project(project, *, allow_runtime_drift=False):
     try:
         data = json.loads(projects[0].read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
-            raise ValueError("project JSON must be an object")
+            raise TypeError("project JSON must be an object")
         record("project", "pass", str(projects[0]))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         record("project", "fail", str(exc), "Repair the .uproject JSON")
         return root, checks
     association = str(data.get("EngineAssociation", ""))
@@ -107,7 +107,7 @@ def inspect_project(project, *, allow_runtime_drift=False):
     record("plugins", "fail" if missing else "pass", "Missing: " + ", ".join(sorted(missing)) if missing else "Required plugins enabled",
            "Run scripts/install.py --project PATH --enable-plugins" if missing else None)
     distribution = Path(__file__).resolve().parents[1]
-    for filename in ("action_contract.py", "execute_actions.py", "backend_registry.py", "init_unreal.py"):
+    for filename in ("action_contract.py", "execute_actions.py", "backend_registry.py", "mcp_proxy.py", "init_unreal.py"):
         installed = root / "Content/Python" / filename
         source = Path(__file__).with_name(filename) if filename == "action_contract.py" else distribution / "templates/unreal-project/Content/Python" / filename
         fix = "Run scripts/install.py --project PATH --runtime-only, then restart Editor"
@@ -189,3 +189,47 @@ def summarize(report):
                 lines.append("  Changed objects: " + ", ".join(check["changed_objects"]))
     lines.append("Diagnostics: " + ("PASS (offline)" if report["offline"] else "PASS") if report["success"] else "Diagnostics: FAIL")
     return "\n".join(lines)
+
+
+def task_readiness(project, planner, capabilities, *, required_actions=(), probe_generation=True,
+                   allow_runtime_drift=False):
+    """One task preflight shared by guided, direct and agent callers.
+
+    Generation probing is an explicit caller choice because it can incur usage.
+    A schema probe establishes a minimal generation only, never full context capacity.
+    """
+    root, checks = inspect_project(project, allow_runtime_drift=allow_runtime_drift)
+    try:
+        validate_runtime(capabilities)
+        missing = set(required_actions) - set(capabilities.get('actions', []))
+        if missing:
+            raise ValueError('Missing required actions: ' + ', '.join(sorted(missing)))
+        checks.append({'name': 'task_tools', 'status': 'pass', 'message': 'Runtime and required actions are compatible'})
+    except (ValueError, TypeError, RuntimeError) as exc:
+        checks.append({'name': 'task_tools', 'status': 'fail', 'message': str(exc)})
+    profile = getattr(planner, 'profile', {})
+    budget = profile.get('context_budget', 16384)
+    if type(profile.get('server_context')) is int and type(budget) is int:
+        budget = min(budget, profile['server_context'])
+    reserve = profile.get('response_reserve', 2048)
+    if type(reserve) is int and type(profile.get('max_output_tokens')) is int:
+        reserve = max(reserve, profile['max_output_tokens'])
+    valid_budget = type(budget) is int and type(reserve) is int and budget > reserve > 0
+    checks.append({'name': 'context_budget', 'status': 'pass' if valid_budget else 'fail',
+                   'message': 'Configured context budget ' + str(budget) + ', output reserve ' + str(reserve),
+                   'server_capacity_verified': False})
+    if any(c['status'] == 'fail' or c['name'] == 'pending' for c in checks):
+        checks.append({'name': 'inference', 'status': 'skipped', 'message': 'Resolve project, pending and tool failures first'})
+    elif probe_generation:
+        try:
+            result = planner.probe_capabilities(refresh=True)
+            if not isinstance(result, dict) or result.get('schema_constraint_probe') is not True:
+                raise ValueError('Provider did not demonstrate constrained generation')
+            checks.append({'name': 'inference', 'status': 'pass', 'message': 'Live constrained generation succeeded',
+                           'evidence': result})
+        except (AttributeError, OSError, RuntimeError, ValueError) as exc:
+            checks.append({'name': 'inference', 'status': 'fail', 'message': str(exc)})
+    else:
+        checks.append({'name': 'inference', 'status': 'warning', 'message': 'Generation probe explicitly disabled'})
+    return {'success': not any(c['status'] == 'fail' or c['name'] == 'pending' for c in checks),
+            'offline': False, 'project': str(root), 'checks': checks}

@@ -65,7 +65,8 @@ class PlanReviewTests(unittest.TestCase):
         agent = TaskAgent(world, planner)
         result = agent.run('Place a bridge')
 
-        self.assertTrue(result['success'], result)
+        self.assertFalse(result['success'], result)
+        self.assertEqual(result['phase'], 'visual_verification')
         self.assertFalse(any(c['action'] == 'level.set_actor_transform'
                              for document in world.documents for c in document['commands']))
         frozen = next(event['preparation']['criteria'] for event in agent.events

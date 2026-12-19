@@ -68,7 +68,8 @@ class ProtocolLifecycleTests(unittest.TestCase):
         planner.trace_callback = events.append
         with patch.object(planner, "_request", side_effect=URLError("offline")), self.assertRaises(ProviderError):
             planner._request_safe({"model": "fixture", "messages": []}, {})
-        self.assertEqual([e["kind"] for e in events], ["model_request", "model_error"])
+        self.assertEqual([e["kind"] for e in events], ["context_snapshot", "model_request", "model_error"])
+        self.assertEqual(events[0]["estimated_input_tokens"], events[1]["estimated_input_tokens"])
 
     def test_unexpected_planner_failure_still_finalizes_checkpoint(self):
         with tempfile.TemporaryDirectory() as root:

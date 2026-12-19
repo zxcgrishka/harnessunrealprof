@@ -28,7 +28,7 @@ class AgentTransportTests(unittest.TestCase):
             self.assertEqual(json.loads(transport.input_path.read_text())['run_id'], attempts[0])
             self.assertEqual(json.loads(transport.pending_path.read_text())['run_id'], attempts[0])
 
-    def test_agent_reserves_mailbox_while_model_plans(self):
+    def test_agent_releases_mailbox_while_model_plans(self):
         with tempfile.TemporaryDirectory() as directory:
             transport = FileExecutionTransport(directory, timeout=1, poll_interval=0.001)
             other = FileExecutionTransport(directory, timeout=0.01)
@@ -36,21 +36,30 @@ class AgentTransportTests(unittest.TestCase):
             def watcher():
                 previous = None
                 while not stop.is_set():
-                    if transport.input_path.exists():
+                    try:
                         document = json.loads(transport.input_path.read_text())
-                        if document["run_id"] != previous:
-                            previous = document["run_id"]
-                            commands = [{"id": c["id"], "success": True, "data": {"actions": ["level.inspect"]} if c["action"] == "system.capabilities" else {"actors": []}} for c in document["commands"]]
-                            transport.result_path.write_text(json.dumps({"run_id": previous, "success": True, "commands": commands}))
+                    except (FileNotFoundError, PermissionError):
+                        # Atomic mailbox replacement can briefly deny reads on Windows.
+                        stop.wait(0.001)
+                        continue
+                    if document["run_id"] != previous:
+                        commands = [{"id": c["id"], "success": True, "data": {"actions": ["level.inspect"]} if c["action"] == "system.capabilities" else {"actors": []}} for c in document["commands"]]
+                        try:
+                            transport.result_path.write_text(json.dumps({"run_id": document["run_id"], "success": True, "commands": commands}))
+                        except PermissionError:
+                            stop.wait(0.001)
+                            continue
+                        previous = document["run_id"]
                     stop.wait(0.001)
             def planner(task, context):
-                with self.assertRaisesRegex(UnrealExecutionError, "Another harness task"):
-                    other.submit({"commands": []})
+                with other.session():
+                    self.assertFalse(other.pending_path.exists())
                 return {"commands": [{"id": "read", "action": "level.inspect"}]}
             thread = threading.Thread(target=watcher)
             thread.start()
             try:
-                result = AgentRun(transport, planner).run("inspect")
+                with patch("unreal_harness.health.task_readiness", return_value={"success": True}):
+                    result = AgentRun(transport, planner).run("inspect", read_only=True)
                 self.assertTrue(result["success"], result)
             finally:
                 stop.set()

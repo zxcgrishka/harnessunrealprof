@@ -131,7 +131,7 @@ class WorkflowTests(unittest.TestCase):
         for concrete in (True, False):
             schema, _ = preparation_schemas(metadata, require_concrete=concrete)
             for branch in schema['properties']['criteria']['items']['oneOf']:
-                if branch['properties']['operator']['const'] in {'exists', 'present'}:
+                if branch['properties']['operator'].get('const') in {'exists', 'present'}:
                     self.assertEqual(branch['properties']['path'].get('minLength', 0), 1 if concrete else 0)
 
         play = describe_contract(['gameplay.verify_startup'])

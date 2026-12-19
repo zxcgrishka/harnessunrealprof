@@ -9,34 +9,45 @@ import sys
 from pathlib import Path
 
 from .providers import connection_settings, list_models
-from .health import inspect_project, summarize
+from .health import inspect_project, summarize, diagnose
 from .task_store import list_tasks
 from .task_history import format_tasks, show_task, resolve_task_id, interactive_result
 from .permissions import MODES
 from .project_setup import distribution_root, needs_native, ensure_native
-from .execution import commandlet_session
+from .execution import commandlet_session, FileExecutionTransport
+from .compatibility import validate_runtime
 from .model_profile import profile as validate_profile
 from .build_info import HOST_BUILD
 
 ROOT = Path(__file__).resolve().parents[1]
 _PKG_DIR = Path(__file__).resolve().parent
-_LAST_MTIME = max((p.stat().st_mtime for p in _PKG_DIR.glob("*.py")), default=0.0)
+
+
+def _module_versions():
+    return {p.name: p.stat().st_mtime_ns for p in _PKG_DIR.glob("*.py")}
+
+
+_LAST_VERSIONS = _module_versions()
 
 
 def _reload_if_changed():
-    global _LAST_MTIME
-    current = max((p.stat().st_mtime for p in _PKG_DIR.glob("*.py")), default=0.0)
-    if current <= _LAST_MTIME:
+    global _LAST_VERSIONS
+    current = _module_versions()
+    if current == _LAST_VERSIONS:
         return
     import importlib
-    _LAST_MTIME = current
-    order = ("model_profile", "action_contract", "observability", "comparisons", "policy",
+    importlib.invalidate_caches()
+    order = ("build_info", "model_profile", "action_contract", "compatibility", "observability", "comparisons", "policy",
+             "skills", "hooks", "context", "dimensions",
              "fast_path", "scene_plan", "blueprint_plan", "control", "guidance", "protocol",
              "recovery", "providers", "task_agent", "cli")
     for name in order:
         module = sys.modules.get("unreal_harness." + name)
         if module is not None:
             importlib.reload(module)
+    _LAST_VERSIONS = current
+    from .build_info import HOST_BUILD as current_build
+    print("  Обновлены модули харнесса · build " + current_build["build"], flush=True)
 
 
 def config_path():
@@ -122,7 +133,11 @@ def configure(settings):
     while True:
         endpoint = prompt("API модели (base URL)", updated.get("endpoint") or connection_settings()[0])
         try:
-            updated["endpoint"] = connection_settings(endpoint)[0]
+            selected_endpoint = connection_settings(endpoint)[0]
+            if selected_endpoint != (updated.get("endpoint") or connection_settings()[0]):
+                updated["api_key"] = ""
+                print("API изменён. Укажите ключ нового провайдера через /key.")
+            updated["endpoint"] = selected_endpoint
             break
         except (ValueError, RuntimeError) as exc:
             print(str(exc))
@@ -150,7 +165,11 @@ def configure(settings):
 
 def editor_running(project):
     if os.name != "nt":
-        return False
+        result = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, timeout=10)
+        if result.returncode:
+            raise RuntimeError("Не удалось проверить процессы Unreal.")
+        target = str(Path(project).resolve())
+        return any("UnrealEditor" in row and target in row for row in result.stdout.splitlines())
     result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
         "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process -Filter \"Name='UnrealEditor.exe'\" | Select-Object -ExpandProperty CommandLine) | ConvertTo-Json -Compress"],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
@@ -167,12 +186,50 @@ def open_editor(settings):
     project = project_file(settings["project"])
     if editor_running(project):
         print("Этот проект уже открыт в Unreal.")
-        return
-    editor = settings.get("editor") or default_editor()
-    if not editor or not Path(editor).is_file():
-        raise ValueError("Укажите UnrealEditor в /setup или откройте проект вручную.")
-    subprocess.Popen([editor, project], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    print("Unreal запускается. Первая задача подождёт ответа Editor до 120 секунд.")
+    else:
+        editor = settings.get("editor") or default_editor()
+        if not editor or not Path(editor).is_file():
+            raise ValueError("Укажите UnrealEditor в /setup или откройте проект вручную.")
+        subprocess.Popen([editor, project], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        print("Unreal запускается. Ожидаю подтверждения watcher…", flush=True)
+    confirm_watcher(settings)
+    print("Watcher ответил для выбранного проекта. Готовность карты проверяется перед задачей.")
+
+
+def confirm_watcher(settings):
+    timeout = settings.get('model_profile', {}).get('unreal_timeout', 120)
+    root = Path(project_file(settings['project'])).parent
+    reply = FileExecutionTransport(root, timeout=timeout).submit({'commands': [
+        {'id': 'setup_ready', 'action': 'system.capabilities', 'arguments': {}}]})
+    commands = reply.get('commands', [])
+    if (not reply.get('success') or len(commands) != 1 or commands[0].get('id') != 'setup_ready'
+            or commands[0].get('success') is not True or commands[0].get('skipped')
+            or not isinstance(commands[0].get('data'), dict) or not commands[0]['data'].get('actions')):
+        raise RuntimeError('Watcher не подтвердил готовность выбранного проекта.')
+    validate_runtime(commands[0]['data'])
+    return commands[0]['data']
+
+
+def readiness_report(settings, *, timeout=3):
+    """Separate process, watcher, discovery and untested inference without generation."""
+    running = False
+    try:
+        running = editor_running(settings['project'])
+        process = {'name': 'editor_process', 'status': 'pass' if running else 'warning',
+                   'message': 'Selected project process found' if running else 'Selected project process not found'}
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        process = {'name': 'editor_process', 'status': 'warning', 'message': str(exc)}
+    def watcher_transport(*args, **kwargs):
+        if not running:
+            raise RuntimeError('Watcher not probed because the selected Editor process was not confirmed.')
+        return FileExecutionTransport(*args, **kwargs)
+    report = diagnose(settings['project'], endpoint=settings.get('endpoint'), model=settings.get('model'),
+                      api_key=settings.get('api_key'), timeout=timeout,
+                      transport_factory=watcher_transport, models_loader=list_models)
+    report['checks'].insert(0, process)
+    report['checks'].append({'name': 'inference', 'status': 'warning',
+                             'message': 'Untested. Model listing and watcher readiness do not prove generation or context capacity. No inference request submitted.'})
+    return report
 
 
 def install_runtime(settings):
@@ -199,26 +256,13 @@ def _install_files(settings, project, installer, root):
 
 
 def prepare_project(settings, *, start_editor=False):
-    """Repair an incomplete installation before accepting a task for this project."""
+    """Check installation without modifying project files."""
     root, checks = inspect_project(settings["project"])
     failures = [check for check in checks if check["status"] == "fail"]
-    repairable = {"plugins", "action_contract.py", "execute_actions.py", "backend_registry.py", "init_unreal.py"}
-    if any(check["name"] not in repairable for check in failures):
-        print(summarize({"project": str(root), "checks": checks, "offline": True, "success": False}))
-        return False
-    missing_native = not failures and needs_native(settings, settings.get("editor") or default_editor())
-    if failures or missing_native:
-        while editor_running(settings["project"]):
-            print("Harness ещё не установлен или требует обновления в этом проекте.")
-            print("Сохраните изменения и закройте окно Unreal этого проекта. Установка продолжится здесь.")
-            if input("Enter после закрытия; /cancel — отменить: ").strip() == "/cancel":
-                return False
-        print("Подготавливаю проект: runtime, плагины и C++-модуль…", flush=True)
-        install_runtime(settings)
-        root, checks = inspect_project(settings["project"])
-        failures = [check for check in checks if check["status"] == "fail"]
+    # Task preparation never installs files or enables plugins. /install is explicit.
     if failures:
         print(summarize({"project": str(root), "checks": checks, "offline": True, "success": False}))
+        print("Подготовьте проект явно через /install при закрытом Editor.")
         return False
     if start_editor:
         open_editor(settings)
@@ -231,6 +275,9 @@ HELP = """Пишите задачу обычными словами и нажи�
 /show [ID]  ход, проверки и изменения задачи (без ID — последняя)
 /continue ID выбрать контекст для следующего запроса без запуска действий
 /memory     постоянная память; /memory запрос — поиск наблюдений
+/context [ID]  бюджет и состав последнего запроса модели
+/skills [on|off]  список скиллов проекта или переключение в сеансе
+/hooks [путь|off|reset]  показать, подключить доверенный JSON или отключить хуки
 /diagnose   отчёт о последней остановленной задаче; /diagnose ID — о конкретной
 /resume ID  продолжить остановленную задачу
 /answer ID ТЕКСТ  ответить на уточняющий вопрос агента
@@ -252,12 +299,30 @@ HELP = """Пишите задачу обычными словами и нажи�
 
 def show_progress(event):
     kind = event.get("kind")
+    if kind in {"plan_published", "plan_progress"}:
+        plan = event["plan"]
+        print(f"  План · версия {plan['revision']}", flush=True)
+        for number, item in enumerate(plan["items"], 1):
+            label = {"active": "в работе", "planned": "ожидает", "verified": "проверено"}[item["status"]]
+            title = " ".join(item["title"].split())[:200]
+            print(f"  {number}. {title} · {label}", flush=True)
+        return
+    if kind == "skill_selection":
+        for skill in event["active"]:
+            print("  Скилл · " + skill["name"], flush=True)
+        for name, reason in event["skipped"].items():
+            print(f"  Пропущен скилл {name} · {reason}", flush=True)
+        return
     if kind == "host_build" and event.get("task_id"):
         print("  Задача " + event["task_id"], flush=True)
     elif kind == "project_instructions":
         print("  Правила проекта · " + event["source"] + " · " + event["sha256"][:12], flush=True)
     elif kind == "model_request":
         print("  Модель обдумывает следующий шаг…", flush=True)
+    elif kind == "inspection_repeated":
+        print("  Пропускаю повторные проверки. Использую уже собранные данные…", flush=True)
+    elif kind == "context_compaction" and event.get("reason") == "pre_request_budget":
+        print("  Сокращаю наблюдения перед отправкой, чтобы оставить место для ответа…", flush=True)
     elif kind == "context_compaction":
         print("  Ответ не поместился в контекст модели. Сокращаю наблюдения и повторяю запрос…", flush=True)
     elif kind == "tool_help":
@@ -326,12 +391,14 @@ def launch(argv=None, *, cli_main=None):
     print("Модель: " + (settings.get("model") or "не выбрана — /setup"))
     print("API: " + (settings.get("endpoint") or connection_settings()[0]))
     try:
-        prepare_project(settings, start_editor=settings.get("auto_editor", True) and not args.no_editor)
+        prepare_project(settings, start_editor=False)
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print("Подготовка: " + str(exc))
     print("\n" + HELP)
     session = None
     permissions = "review"
+    hook_options = []
+    skills_enabled = True
     while True:
         try:
             task = input("\n[{}{}] Вы> ".format(permissions, " · " + session[:8] if session else "")).strip()
@@ -341,6 +408,42 @@ def launch(argv=None, *, cli_main=None):
                 return 0
             if task == "/help":
                 print(HELP)
+                continue
+            if task == "/context" or task.startswith("/context "):
+                from .task_history import context_report
+                print(context_report(settings["project"], task[8:].strip() or None))
+                continue
+            if task == "/skills" or task.startswith("/skills "):
+                from .skills import SkillRegistry
+                option = task[7:].strip()
+                if option not in {"", "on", "off"}:
+                    raise ValueError("/skills [on|off]")
+                if option:
+                    skills_enabled = option == "on"
+                registry = SkillRegistry(settings["project"])
+                print("Скиллы проекта " + ("включены" if skills_enabled else "отключены"))
+                for item in registry.skills.values():
+                    print(f"${item.name} · {item.description} · " + (", ".join(item.keywords) or "явный вызов"))
+                for name, reason in registry.errors.items():
+                    print(f"{name} · {reason}")
+                continue
+            if task == "/hooks" or task.startswith("/hooks "):
+                from .hooks import Hooks
+                value = task[6:].strip().strip('"')
+                if value in {"off", "reset"}:
+                    hook_options = ["--no-hooks"] if value == "off" else []
+                elif value:
+                    path = str(Path(value).expanduser().resolve())
+                    selected_hooks = Hooks.from_file(path)
+                    hook_options = ["--hooks", path, "--hooks-digest", selected_hooks.digest()]
+                if not hook_options:
+                    print("Новые задачи без хуков. /resume использует сохранённые доверенные настройки.")
+                elif hook_options == ["--no-hooks"]:
+                    print("Хуки отключены, включая /resume.")
+                else:
+                    print("Локальные обработчики · " + hook_options[1])
+                    for hook in sorted(selected_hooks.entries, key=lambda h: h.get("priority", 0)):
+                        print(f"{hook['event']} · {hook['name']} · {hook.get('priority', 0)} · {hook.get('failure_policy', 'stop')}")
                 continue
             if task == "/permissions" or task.startswith("/permissions "):
                 requested = task[len("/permissions"):].strip()
@@ -364,7 +467,8 @@ def launch(argv=None, *, cli_main=None):
             if task == "/setup":
                 settings = configure(settings)
                 session = None
-                prepare_project(settings, start_editor=settings.get("auto_editor", True) and not args.no_editor)
+                hook_options = []
+                prepare_project(settings, start_editor=False)
                 continue
             if task == "/editor":
                 prepare_project(settings, start_editor=True)
@@ -411,10 +515,7 @@ def launch(argv=None, *, cli_main=None):
                 print(json.dumps({"stats": memory.stats(), "context": memory.recall(task[len("/memory"):].strip())}, ensure_ascii=False, indent=2))
                 continue
             if task == "/status":
-                root, checks = inspect_project(settings["project"])
-                print(summarize({"project": str(root), "checks": checks, "offline": True,
-                                 "success": not any(c["status"] == "fail" for c in checks)}))
-                print("Модели API: " + ", ".join(list_models(endpoint=settings.get("endpoint"), api_key=settings.get("api_key"), timeout=3)))
+                print(summarize(readiness_report(settings)))
                 continue
             if task == '/model-info':
                 from .providers import model_info
@@ -458,7 +559,10 @@ def launch(argv=None, *, cli_main=None):
             if not settings.get("model"):
                 print("Сначала выберите модель через /setup.")
                 continue
-            if not prepare_project(settings, start_editor=settings.get("auto_editor", True) and not args.no_editor):
+            from .policy import infer_read_only
+            auto_start = (settings.get("auto_editor", False) and not args.no_editor
+                          and mode in {"auto", "review"} and not task.startswith("/") and not infer_read_only(task))
+            if not prepare_project(settings, start_editor=auto_start):
                 continue
             models = list_models(endpoint=settings.get("endpoint"), api_key=settings.get("api_key"), timeout=3)
             if settings["model"] not in models:
@@ -470,6 +574,9 @@ def launch(argv=None, *, cli_main=None):
                        "--llm-timeout", str(budgets.get('timeout', 300)),
                        "--task-timeout", str(budgets.get('task_timeout', 900)),
                        '--max-steps', str(budgets.get('max_steps', 8)), '--max-commands', str(budgets.get('max_commands', 80))]
+            options.extend(hook_options)
+            if not skills_enabled:
+                options.append("--no-skills")
             if settings.get('model_profile'):
                 options += ['--model-profile', json.dumps(settings['model_profile'])]
             if settings.get("endpoint"):
@@ -478,7 +585,7 @@ def launch(argv=None, *, cli_main=None):
                 options += ["--api-key", settings["api_key"]]
             captured = []
             def remember(result):
-                if result.get("audit_path") and result.get("task_id") and (result.get("success") or result.get("changed_objects")):
+                if result.get("audit_path") and result.get("task_id"):
                     captured.append(result["task_id"])
             if not custom_cli:
                 _reload_if_changed()

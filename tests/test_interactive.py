@@ -8,9 +8,22 @@ from unittest.mock import patch
 
 from unreal_harness import interactive
 from unreal_harness.cli import main
+from unreal_harness.model_profile import profile
 
 
 class InteractiveTests(unittest.TestCase):
+    def test_contract_reload_refreshes_compatibility_and_validator_before_planning(self):
+        with patch.object(interactive, '_LAST_VERSIONS', {'action_contract.py': 1, 'cli.py': 3}), \
+                patch.object(interactive, '_module_versions', return_value={'action_contract.py': 2, 'cli.py': 3}), \
+                patch('importlib.reload') as reload_module:
+            interactive._reload_if_changed()
+            modules = [call.args[0].__name__ for call in reload_module.call_args_list]
+            for name in ('compatibility', 'comparisons'):
+                self.assertLess(modules.index('unreal_harness.action_contract'), modules.index('unreal_harness.' + name))
+                self.assertLess(modules.index('unreal_harness.' + name), modules.index('unreal_harness.providers'))
+            interactive._reload_if_changed()
+            self.assertEqual(reload_module.call_count, len(modules))
+
     def setUp(self):
         patcher = patch.object(interactive, "needs_native", return_value=False)
         patcher.start()
@@ -27,7 +40,21 @@ class InteractiveTests(unittest.TestCase):
     def test_no_arguments_open_interactive_entrypoint(self):
         with patch.object(interactive, "launch", return_value=0) as launch:
             self.assertEqual(main([]), 0)
-            launch.assert_called_once()
+            launch.assert_called_once_with([])
+
+    def test_start_cmd_runs_reload_before_a_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = {'project': str(self.project(root)), 'model': 'fixture', 'auto_editor': False}
+            with patch.object(interactive, 'load_settings', return_value=settings), \
+                    patch.object(interactive, 'inspect_project', return_value=(root, [])), \
+                    patch.object(interactive, 'list_models', return_value=['fixture']), \
+                    patch.object(interactive, '_reload_if_changed') as refresh, \
+                    patch('unreal_harness.cli.main', return_value=0) as dispatch, \
+                    patch('builtins.input', side_effect=['/resume ' + 'a' * 32, '/exit']), redirect_stdout(io.StringIO()):
+                self.assertEqual(main(['start', '--no-editor']), 0)
+            refresh.assert_called_once()
+            self.assertEqual(dispatch.call_args.args[0][:2], ['resume', 'a' * 32])
 
     def test_first_setup_saves_and_discovers_model_without_starting_services(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -37,7 +64,7 @@ class InteractiveTests(unittest.TestCase):
             answers = [str(project), "http://localhost:9000/v1", "1", "", "нет"]
             with patch.object(interactive, "config_path", return_value=settings), patch.object(interactive, "discover_projects", return_value=[]), patch.object(interactive, "default_editor", return_value=""), patch.object(interactive, "list_models", return_value=["fixture"]), patch("builtins.input", side_effect=answers), patch.object(interactive.subprocess, "Popen") as launch, redirect_stdout(io.StringIO()):
                 configured = interactive.configure({})
-                self.assertEqual(interactive.load_settings(), configured)
+                self.assertEqual(interactive.load_settings(), {k: v for k, v in configured.items() if k != "api_key"})
                 self.assertEqual(configured["model"], "fixture")
                 self.assertFalse(configured["auto_editor"])
                 launch.assert_not_called()
@@ -80,6 +107,32 @@ class InteractiveTests(unittest.TestCase):
             self.assertEqual(configured['max_mutations'], 1)
             self.assertEqual(values[values.index('--max-steps') + 1], '12')
 
+    def test_cloud_context_and_inspection_profile_persist_and_reach_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings_path = root / 'settings.json'
+            settings = {'project': str(self.project(root)), 'model': 'cloud-model', 'auto_editor': False}
+            calls = []
+            prompts = ['/profile context_budget 32768', '/profile max_inspection_rounds 9', 'inspect level', '/exit']
+            with patch.object(interactive, 'config_path', return_value=settings_path), patch.object(interactive, 'load_settings', return_value=settings), patch.object(interactive, 'inspect_project', return_value=(root, [])), patch.object(interactive, 'list_models', return_value=['cloud-model']), patch('builtins.input', side_effect=prompts), redirect_stdout(io.StringIO()):
+                self.assertEqual(interactive.launch(['--no-editor'], cli_main=lambda values, **kwargs: calls.append(values)), 0)
+            saved = json.loads(settings_path.read_text(encoding='utf-8'))['model_profile']
+            self.assertEqual(saved['context_budget'], 32768)
+            self.assertEqual(saved['max_inspection_rounds'], 9)
+            sent = json.loads(calls[0][calls[0].index('--model-profile') + 1])
+            self.assertEqual(sent, saved)
+            with patch('unreal_harness.cli.inspect_project', return_value=(root, [])), patch('unreal_harness.cli.OpenAICompatiblePlanner') as planner, patch('unreal_harness.cli.TaskAgent') as agent, redirect_stdout(io.StringIO()):
+                agent.return_value.run.return_value = {'success': True}
+                self.assertEqual(main(['ask', 'inspect level', '--project', str(root), '--model', 'cloud-model', '--json', '--model-profile', json.dumps(sent)]), 0)
+            self.assertEqual(agent.call_args.kwargs['max_inspection_rounds'], 9)
+            self.assertEqual(planner.call_args.kwargs['profile']['context_budget'], 32768)
+
+    def test_inspection_profile_rejects_invalid_budgets(self):
+        self.assertEqual(profile()['max_inspection_rounds'], 6)
+        for value in (0, 13, True, 1.5, '6'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'max_inspection_rounds'):
+                profile({'max_inspection_rounds': value})
+
     def test_unavailable_api_keeps_cli_open_without_sending_task(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -92,26 +145,16 @@ class InteractiveTests(unittest.TestCase):
                 self.assertIn("CLI остаётся открытым", output.getvalue())
 
     def test_existing_editor_is_not_launched_again(self):
-        with patch.object(interactive, "project_file", return_value="fixture.uproject"), patch.object(interactive, "editor_running", return_value=True), patch.object(interactive.subprocess, "Popen") as launch, redirect_stdout(io.StringIO()):
+        with patch.object(interactive, "project_file", return_value="fixture.uproject"), patch.object(interactive, "editor_running", return_value=True), patch.object(interactive, "confirm_watcher"), patch.object(interactive.subprocess, "Popen") as launch, redirect_stdout(io.StringIO()):
             interactive.open_editor({"project": "fixture.uproject"})
             launch.assert_not_called()
 
-    def test_incomplete_project_is_installed_before_opening_editor(self):
-        settings = {"project": "Test.uproject"}
-        failures = [{"name": "plugins", "status": "fail"}, {"name": "action_contract.py", "status": "fail"}]
-        events = []
-        with patch.object(interactive, "inspect_project", side_effect=[(Path("."), failures), (Path("."), [])]), patch.object(interactive, "editor_running", return_value=False), patch.object(interactive, "install_runtime", side_effect=lambda s: events.append("install")), patch.object(interactive, "open_editor", side_effect=lambda s: events.append("editor")), redirect_stdout(io.StringIO()):
-            self.assertTrue(interactive.prepare_project(settings, start_editor=True))
-        self.assertEqual(events, ["install", "editor"])
-
-    def test_open_unprepared_project_waits_for_close_without_losing_task(self):
-        settings = {"project": "Test.uproject"}
-        failures = [{"name": "plugins", "status": "fail"}]
-        with patch.object(interactive, "inspect_project", side_effect=[(Path("."), failures), (Path("."), [])]), patch.object(interactive, "editor_running", side_effect=[True, False]), patch.object(interactive, "install_runtime") as install, patch.object(interactive, "open_editor") as editor, patch("builtins.input", return_value=""), redirect_stdout(io.StringIO()) as output:
-            self.assertTrue(interactive.prepare_project(settings, start_editor=True))
-            install.assert_called_once_with(settings)
-            editor.assert_called_once_with(settings)
-        self.assertIn("закройте окно Unreal", output.getvalue())
+    def test_incomplete_project_requires_explicit_install(self):
+        failures = [{"name": "plugins", "status": "fail", "message": "missing"}]
+        with patch.object(interactive, "inspect_project", return_value=(Path("."), failures)), patch.object(interactive, "install_runtime") as install, patch.object(interactive, "open_editor") as editor, redirect_stdout(io.StringIO()):
+            self.assertFalse(interactive.prepare_project({"project": "Test.uproject"}, start_editor=True))
+            install.assert_not_called()
+            editor.assert_not_called()
 
     def test_unknown_execution_is_not_repaired_or_sent_to_model(self):
         with tempfile.TemporaryDirectory() as directory:

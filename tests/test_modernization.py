@@ -149,14 +149,18 @@ class ModernizationTests(unittest.TestCase):
         self.assertIn('conflict_mode', canonical['arguments']['properties'])
         self.assertIn('condition', canonical)
         for variant in wire['properties']['criteria']['items']['oneOf']:
-            if variant['properties']['operator']['const'] in {'gte', 'lte'}:
+            if 'compare_to' in variant['required']:
+                self.assertNotIn('value', variant['properties'])
+                self.assertIn('gte', variant['properties']['operator']['enum'])
+            elif variant['properties']['operator']['const'] in {'gte', 'lte'}:
                 self.assertEqual(variant['properties']['value'], {'type': 'number'})
                 self.assertIn('value', variant['required'])
             self.assertEqual(variant['properties']['command']['$ref'], '#/$defs/probe_command')
 
     def test_all_canonical_tools_have_semantics_and_valid_examples(self):
         catalog = describe_contract()
-        self.assertEqual(len(catalog), 48)
+        self.assertEqual(len(catalog), 50)
+        self.assertFalse(next(m for m in catalog if m['name'] == 'level.raycast')['mutates'])
         for meta in catalog:
             self.assertTrue(meta['description'])
             self.assertTrue({'purpose', 'required_arguments', 'access', 'prerequisites', 'limits', 'result', 'side_effects'} <= set(meta['usage']))

@@ -9,7 +9,7 @@ import math
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
-from .action_contract import ActionValidationError, validate_document, expand_document_recipes
+from .action_contract import ActionValidationError, is_mutating, validate_document, expand_document_recipes
 
 class UnrealExecutionError(RuntimeError):
     """Raised when validation or file transport fails."""
@@ -24,6 +24,7 @@ def commandlet_session(project_root):
             raise UnrealExecutionError(
                 "Pending harness request exists; recover it through the CLI before running commandlet tests"
             )
+        transport._advance()
         yield
 
 
@@ -67,11 +68,46 @@ class FileExecutionTransport:
         self.pending_path = self.input_path.with_name("harness.pending.json")
         self._thread_lock = threading.RLock()
         self._session_depth = 0
+        self._reasoning = threading.local()
+        self._epoch_path = self.lock_path.with_suffix('.revision')
+
+    def _epoch(self):
+        try:
+            return self._epoch_path.read_text(encoding='ascii')
+        except FileNotFoundError:
+            return ''
+
+    def _advance(self):
+        epoch = uuid.uuid4().hex
+        temporary = self._epoch_path.with_suffix('.revision.tmp')
+        temporary.write_text(epoch, encoding='ascii')
+        temporary.replace(self._epoch_path)
+        if hasattr(self._reasoning, 'epoch'):
+            self._reasoning.epoch = epoch
+
+    def _check_epoch(self):
+        if hasattr(self._reasoning, 'epoch') and self._reasoning.epoch != self._epoch():
+            raise UnrealExecutionError('Stale Editor snapshot: another client submitted a write. Reinspect before retrying.')
 
     @contextmanager
-    def session(self):
+    def reasoning_session(self):
+        """Optimistic snapshot for cooperating clients. Never hold the mailbox during inference."""
+        if hasattr(self._reasoning, 'epoch'):
+            raise UnrealExecutionError('Nested task reasoning session')
+        with self.session(wait=self.timeout):
+            self._reasoning.epoch = self._epoch()
+        try:
+            yield
+            with self.session(wait=self.timeout):
+                self._check_epoch()
+        finally:
+            del self._reasoning.epoch
+
+    @contextmanager
+    def session(self, *, wait=0):
         """Reserve the shared mailbox across planning, execution and verification."""
-        if not self._thread_lock.acquire(blocking=False):
+        deadline = time.monotonic() + wait
+        if not self._thread_lock.acquire(timeout=wait):
             raise UnrealExecutionError("Another harness task is using this project")
         handle = None
         locked = False
@@ -83,16 +119,20 @@ class FileExecutionTransport:
                     handle.write(b"0")
                     handle.flush()
                 handle.seek(0)
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    else:
-                        import fcntl
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    locked = True
-                except OSError as exc:
-                    raise UnrealExecutionError("Another harness task is using this project") from exc
+                while True:
+                    try:
+                        if os.name == "nt":
+                            import msvcrt
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise UnrealExecutionError("Another harness task is using this project") from exc
+                        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
             self._session_depth += 1
             try:
                 yield
@@ -112,8 +152,16 @@ class FileExecutionTransport:
             self._thread_lock.release()
 
     def submit(self, document: Dict[str, Any], *, timeout: Optional[float] = None) -> Dict[str, Any]:
-        with self.session():
-            return self._submit(document, timeout=timeout)
+        duration = self.timeout if timeout is None else timeout
+        if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
+            raise ValueError("timeout must be finite and positive")
+        started = time.monotonic()
+        with self.session(wait=duration if hasattr(self._reasoning, 'epoch') else 0):
+            self._check_epoch()
+            remaining = duration - (time.monotonic() - started)
+            if remaining <= 0:
+                raise UnrealExecutionError("Timed out before publishing the Editor request")
+            return self._submit(document, timeout=remaining)
 
     def _submit(self, document: Dict[str, Any], *, timeout: Optional[float] = None) -> Dict[str, Any]:
         if not isinstance(document, dict):
@@ -148,6 +196,8 @@ class FileExecutionTransport:
         temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         pending_temporary = self.pending_path.with_suffix(".tmp")
         pending_temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if not payload.get('dry_run') and any(is_mutating(c) for c in expand_document_recipes(payload)[0]['commands']):
+            self._advance()
         pending_temporary.replace(self.pending_path)
         deadline = time.monotonic() + duration
         # Windows readers can briefly prevent replacement of the mailbox.

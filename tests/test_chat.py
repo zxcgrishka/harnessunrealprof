@@ -22,7 +22,7 @@ class ChatTests(unittest.TestCase):
             root = Path(temp)
             world = World(root)
             planner = Planner([RESEARCH, CREATE, FINISH, RESEARCH, FINISH, RESEARCH, FINISH])
-            code, output = self.chat(root, world, planner, ["create /Game/Target", "check it", "/new", "check /Game/Target", "/exit"])
+            code, output = self.chat(root, world, planner, ["create /Game/Target", "check it", "/new", "check /Game/Target", "/exit"], "--permissions", "auto")
             self.assertEqual(code, 0)
             self.assertIsNone(planner.contexts[0]["previous_task"])
             self.assertEqual(planner.contexts[3]["previous_task"]["task"], "create /Game/Target")
@@ -60,7 +60,7 @@ class ChatTests(unittest.TestCase):
             code, output = self.chat(root, world, planner, ["/plan create /Game/Target", "/show", "/tasks",
                                                             "/permissions", "/answer abc", "/exit"])
             self.assertEqual(code, 0)
-            self.assertIn("auto", output)
+            self.assertIn("review", output)
             self.assertIn("Ожидает подтверждения", output)
             self.assertEqual(world.folders, {"/Game"})
             self.assertEqual(len(planner.contexts), 2)

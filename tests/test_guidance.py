@@ -87,7 +87,7 @@ class GuidanceTests(unittest.TestCase):
 
     def test_discovery_cannot_escape_step_budget_or_execute_embedded_commands(self):
         world = World()
-        result = TaskAgent(world, Planner([help_step('content.list')] * 2), max_steps=2).run('inspect')
+        result = TaskAgent(world, Planner([help_step('content.list'), RESEARCH, help_step('content.create_folder')]), max_steps=2).run('inspect')
         self.assertEqual(result['phase'], 'budget')
         self.assertEqual(len(world.documents), 3)
         self.assertFalse(any(c['action'] == 'content.create_folder' for d in world.documents for c in d['commands']))
