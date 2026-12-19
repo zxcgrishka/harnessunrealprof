@@ -124,7 +124,7 @@
       "id": "save_project",
       "action": "project.save",
       "depends_on": ["compile_blueprint"],
-      "arguments": {"save_level": true, "save_assets": true}
+      "arguments": {"save_level": false, "save_assets": true, "asset_paths": ["/Game/CodexTests/BP_CodexMathTest.BP_CodexMathTest"]}
     }
   ]
 }

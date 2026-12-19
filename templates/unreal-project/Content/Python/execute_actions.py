@@ -7,13 +7,14 @@ import traceback
 import types
 import uuid
 import runpy
-from itertools import product
 from datetime import datetime, timezone
 import unreal
 
 try:
-    from backend_registry import BackendError, BackendRegistry
+    from backend_registry import BackendError, BackendRegistry, register_stock_backends
 except ImportError:
+    register_stock_backends = None
+
     class BackendError(RuntimeError):
         def __init__(self, code, message, details=None):
             super().__init__(message)
@@ -1014,7 +1015,8 @@ def execute_create_blueprint(arguments):
     require(blueprint is not None, "Could not create Blueprint: " + asset_path)
     mark_changed(blueprint)
     unreal.BlueprintEditorLibrary.compile_blueprint(blueprint)
-    require(unreal.EditorAssetLibrary.save_loaded_asset(blueprint, False), "Could not save Blueprint", "save_failed")
+    if arguments.get("save", True):
+        require(unreal.EditorAssetLibrary.save_loaded_asset(blueprint, False), "Could not save Blueprint", "save_failed")
     mark_changed(blueprint)
     return {
         "asset_path": object_path,
@@ -1109,10 +1111,11 @@ def execute_create_material(arguments):
     base_color, metallic, roughness = configure_simple_material(
         material, arguments, clear_existing=exists and mode == "update"
     )
-    require(
-        unreal.EditorAssetLibrary.save_loaded_asset(material, False),
-        "Could not save Material: " + asset_path,
-    )
+    if arguments.get("save", True):
+        require(
+            unreal.EditorAssetLibrary.save_loaded_asset(material, False),
+            "Could not save Material: " + asset_path,
+        )
     mark_changed(material)
     return {
         "asset_path": result_path,
@@ -1189,7 +1192,8 @@ def execute_create_material_instance(arguments):
     require(instance is not None, "Could not create Material Instance: " + asset_path)
     mark_changed(instance)
     unreal.MaterialEditingLibrary.set_material_instance_parent(instance, parent)
-    require(unreal.EditorAssetLibrary.save_loaded_asset(instance, False), "Could not save material instance", "save_failed")
+    if arguments.get("save", True):
+        require(unreal.EditorAssetLibrary.save_loaded_asset(instance, False), "Could not save material instance", "save_failed")
     mark_changed(instance)
     return {"asset_path": object_path(instance), "parent": object_path(parent)}
 
@@ -1222,7 +1226,8 @@ def execute_set_material_instance_parameters(arguments):
             "Static switch parameter not found: " + str(name),
         )
         changed["static_switch"].append(str(name))
-    require(unreal.EditorAssetLibrary.save_loaded_asset(instance, False), "Could not save material instance", "save_failed")
+    if arguments.get("save", True):
+        require(unreal.EditorAssetLibrary.save_loaded_asset(instance, False), "Could not save material instance", "save_failed")
     mark_changed(instance)
     changed["material_instance"] = object_path(instance)
     return changed
@@ -1719,36 +1724,72 @@ def get_or_create_primitive_material(color_values, metallic=0.1, roughness=0.5):
 def execute_create_primitive(arguments):
     shape = arguments['shape']
     source = _CONTRACT['PRIMITIVE_ASSETS'][shape]
+    existing_material = None
+    if 'material' in arguments:
+        material_path = validate_read_asset_path(arguments['material'])
+        existing_material = unreal.load_asset(material_path)
+        require(existing_material is not None, 'Material not found: ' + material_path, 'asset_not_found')
+        require(isinstance(existing_material, unreal.MaterialInterface),
+                'Asset is not a Material Interface: ' + material_path, 'type_mismatch')
     result = execute_spawn_actor({'asset': source, 'actor_label': arguments['actor_label'],
                                   'transform': arguments.get('transform', {}),
                                   'conflict_mode': arguments.get('conflict_mode', 'fail')})
     result['primitive'] = shape
-    need_material = any(k in arguments for k in ('color', 'metallic', 'roughness'))
+    need_material = existing_material is not None or any(k in arguments for k in ('color', 'metallic', 'roughness'))
     need_attach = 'attach_to' in arguments
+    if result.get('reused') and not result.get('updated'):
+        actor = find_level_actor({'actor_name': result['actor_name']})
+        component = getattr(actor, 'static_mesh_component', None)
+        if need_material:
+            require(existing_material is not None and component is not None
+                    and object_path(component.get_material(0)) == object_path(existing_material),
+                    'Reuse cannot modify or establish the requested appearance; use conflict_mode update', 'conflict')
+            result['material'] = object_path(existing_material)
+        if need_attach:
+            parent = actor.get_attach_parent_actor() if hasattr(actor, 'get_attach_parent_actor') else None
+            require(parent is not None and parent.get_actor_label() == arguments['attach_to'],
+                    'Reuse cannot modify the parent; use conflict_mode update', 'conflict')
+            result['attach_to'] = parent.get_actor_label()
+        return result
     if need_material or need_attach:
         actor = find_level_actor({'actor_name': result['actor_name']})
         if need_material:
-            material, rgba = get_or_create_primitive_material(
-                arguments.get('color', [0.5, 0.5, 0.5, 1.0]),
-                arguments.get('metallic', 0.1),
-                arguments.get('roughness', 0.5),
-            )
+            material = existing_material
+            if material is None:
+                material, rgba = get_or_create_primitive_material(
+                    arguments.get('color', [0.5, 0.5, 0.5, 1.0]),
+                    arguments.get('metallic', 0.1),
+                    arguments.get('roughness', 0.5),
+                )
             component = getattr(actor, 'static_mesh_component', None)
-            if component is not None and hasattr(component, 'set_material'):
+            if need_material:
+                require(component is not None and hasattr(component, 'set_material'),
+                        'Primitive actor has no editable mesh material slot', 'type_mismatch')
+            if existing_material is not None and result.get('reused') and not result.get('updated'):
+                require(object_path(component.get_material(0)) == object_path(existing_material),
+                        'Existing primitive has a different material in slot 0', 'conflict')
+            elif component is not None and hasattr(component, 'set_material'):
+                mark_changed(actor)
                 component.set_material(0, material)
-            try:
-                actor._primitive_color = rgba
-            except AttributeError:
-                pass
-            result['color'] = rgba
-            mark_changed(actor)
+            if existing_material is None:
+                try:
+                    actor._primitive_color = rgba
+                except AttributeError:
+                    pass
+                result['color'] = rgba
+                result['generated_material'] = object_path(material)
+            else:
+                result['material'] = object_path(material)
         if need_attach:
             parent_label = arguments['attach_to']
             parent = find_level_actor({'actor_label': parent_label})
             require(parent.get_path_name() != actor.get_path_name(), 'Actor cannot attach to itself')
             if hasattr(actor, 'attach_to_actor') and hasattr(unreal, 'AttachmentRule'):
                 rule = unreal.AttachmentRule.KEEP_WORLD
-                actor.attach_to_actor(parent, unreal.Name('None'), rule, rule, rule, False)
+                require(actor.attach_to_actor(parent, unreal.Name('None'), rule, rule, rule, False) is True,
+                        'Unreal could not attach actor', 'attachment_failed')
+            else:
+                require(False, 'Attachment API is unavailable', 'api_unavailable')
             try:
                 actor._attach_parent = parent
             except AttributeError:
@@ -1790,7 +1831,27 @@ def actor_record(actor):
                     result['primitive'] = shape
                     break
         material = component.get_material(0) if hasattr(component, 'get_material') else None
+        if hasattr(component, 'get_material'):
+            result['material'] = object_path(material) if material is not None else None
+            if hasattr(component, 'get_num_materials'):
+                result['materials'] = [
+                    object_path(value) if value is not None else None
+                    for value in (component.get_material(slot) for slot in range(component.get_num_materials()))
+                ]
         if material is not None:
+            for field, parameter in (('metallic', 'Metallic'), ('roughness', 'Roughness')):
+                if hasattr(material, '_' + field):
+                    result[field] = float(getattr(material, '_' + field))
+                elif hasattr(unreal, 'MaterialEditingLibrary'):
+                    try:
+                        editing = unreal.MaterialEditingLibrary
+                        if hasattr(unreal, 'MaterialInstanceConstant') and isinstance(material, unreal.MaterialInstanceConstant):
+                            value = editing.get_material_instance_scalar_parameter_value(material, unreal.Name(parameter))
+                        else:
+                            value = editing.get_material_default_scalar_parameter_value(material, unreal.Name(parameter))
+                        result[field] = float(value)
+                    except Exception:
+                        pass
             if hasattr(material, '_base_color'):
                 result['color'] = list(material._base_color)
             elif hasattr(unreal, 'MaterialEditingLibrary'):
@@ -1807,6 +1868,33 @@ def actor_record(actor):
                     pass
     if 'color' not in result and hasattr(actor, '_primitive_color'):
         result['color'] = list(actor._primitive_color)
+    return result
+
+
+def execute_raycast(arguments):
+    editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+    world = editor.get_editor_world()
+    require(world is not None, 'No editor world is available', 'world_not_found')
+    start = make_vector(arguments['start'], [0, 0, 0])
+    end = make_vector(arguments['end'], [0, 0, 0])
+    hit = unreal.SystemLibrary.line_trace_single(
+        world, start, end, unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
+        bool(arguments.get('trace_complex', False)), [], unreal.DrawDebugTrace.NONE, True,
+    )
+    if hit is None:
+        return {'hit': False}
+    # BreakHitResult exposes FHitResult data through Unreal's Python wrapper.
+    # In UE 5.8 the first ten outputs end with HitActor; later outputs may grow.
+    fields = hit.to_tuple()
+    if not fields[0]:
+        return {'hit': False}
+    result = {'hit': True, 'location': vector_values(fields[5]),
+              'normal': vector_values(fields[7]), 'distance': float(fields[3])}
+    actor = fields[9]
+    if actor is not None:
+        result['actor_path'] = object_path(actor)
+        if hasattr(actor, 'get_actor_label'):
+            result['actor_label'] = actor.get_actor_label()
     return result
 
 
@@ -1845,11 +1933,17 @@ def execute_inspect_level(arguments):
 def find_level_actor(arguments):
     name = arguments.get("actor_name")
     label = arguments.get("actor_label")
-    require(name or label, "Provide actor_name or actor_label")
+    path = arguments.get("actor_path")
+    if arguments.get("expected_world"):
+        world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+        require(world is not None and object_path(world) == arguments["expected_world"],
+                "The inspected editor world is no longer current", "world_conflict")
+    require(name or label or path, "Provide actor_name, actor_label or actor_path")
     actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors()
     matches = [
         actor for actor in actors
         if (not name or actor.get_name() == name) and (not label or actor.get_actor_label() == label)
+        and (not path or actor.get_path_name() == path)
     ]
     require(matches, "Actor not found: " + str(name or label))
     require(len(matches) == 1, "Actor reference is ambiguous: " + str(name or label))
@@ -2128,14 +2222,21 @@ def verify_startup(command, result):
 
 
 def execute_save_project(arguments):
+    if arguments.get("save_assets", False):
+        require(arguments.get("asset_paths"), "Explicit asset_paths are required when save_assets is true", "save_scope_required")
+    for path in arguments.get("asset_paths", []) if arguments.get("save_assets", False) else []:
+        path = validate_game_path(asset_package_path(path))
+        require(unreal.load_asset(path) is not None, "Asset not found: " + path, "asset_not_found")
     level_saved, assets_saved = False, False
-    if arguments.get("save_level", True):
+    if arguments.get("save_level", not arguments.get("save_assets", False)):
         level_saved = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level()
         require(level_saved is True, "Unreal could not save the current level", "save_failed")
-    if arguments.get("save_assets", True):
-        assets_saved = unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)
-        require(assets_saved is True, "Unreal could not save dirty packages", "save_failed")
-    return {"level_saved": level_saved, "assets_saved": assets_saved}
+    if arguments.get("save_assets", False):
+        paths = arguments.get("asset_paths", [])
+        paths = execute_asset_save({"assets": paths})["assets_saved"]
+        assets_saved = True
+    return {"level_saved": level_saved, "assets_saved": assets_saved,
+            "asset_paths": paths if assets_saved else []}
 
 
 def graph_bridge():
@@ -2185,6 +2286,11 @@ def execute_system_capabilities(arguments):
         "contract_version": _CONTRACT["CONTRACT_VERSION"],
         "contract_fingerprint": _CONTRACT["CONTRACT_FINGERPRINT"],
     }
+    if hasattr(unreal, "UnrealEditorSubsystem"):
+        import os
+        editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+        if editor and editor.get_editor_world():
+            data.update(editor_process=os.getpid(), editor_world=object_path(editor.get_editor_world()))
     if bridge is not None:
         data["graph_bridge"] = parse_graph_result(bridge.get_capabilities())
     return data
@@ -2335,6 +2441,13 @@ def execute_graph_disconnect(arguments):
     return result
 
 
+# Fixed stock bootstrap uses only native read adapters from the installed registry.
+# Lambdas resolve actor_record after script initialization, without loading project code.
+if register_stock_backends is not None:
+    BACKEND_REGISTRY.change_callback = mark_changed
+    register_stock_backends(BACKEND_REGISTRY, unreal, lambda actor: actor_record(actor))
+
+
 def execute_backend_capabilities(arguments):
     return {"backends": BACKEND_REGISTRY.capabilities()}
 
@@ -2353,6 +2466,20 @@ def execute_backend_operation(arguments):
     payload = arguments.get("payload", {})
     require(isinstance(payload, dict), "payload must be an object", "invalid_backend")
     return BACKEND_REGISTRY.invoke(backend_id, operation, payload)
+def execute_project_state(arguments):
+    packages = list(arguments.get("package_paths", []))
+    saving = unreal.EditorLoadingAndSavingUtils
+    dirty = sorted({p.get_name() for p in list(saving.get_dirty_content_packages()) + list(saving.get_dirty_map_packages())})
+    registry = unreal.AssetRegistryHelpers.get_asset_registry()
+    options = unreal.AssetRegistryDependencyOptions(include_soft_package_references=True, include_hard_package_references=True,
+                                                   include_searchable_names=False, include_soft_management_references=False,
+                                                   include_hard_management_references=False)
+    dependencies = {path: sorted(str(p) for p in (registry.get_dependencies(path, options) or [])) for path in packages}
+    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+    return {"dirty_packages": dirty, "dependencies": dependencies, "complete": True,
+            "world": world.get_path_name() if world else None}
+
+
 ACTION_HANDLERS = {
     "system.capabilities": execute_system_capabilities,
     "system.describe_actions": execute_describe_actions,
@@ -2390,6 +2517,7 @@ ACTION_HANDLERS = {
     "blueprint.graph.remove_node": execute_graph_remove_node,
     "blueprint.graph.disconnect": execute_graph_disconnect,
     "level.inspect": execute_inspect_level,
+    "level.raycast": execute_raycast,
     "gameplay.inspect_level": execute_inspect_level_gameplay,
     "gameplay.set_mode": execute_set_game_mode,
     "gameplay.inspect_play": execute_inspect_play_gameplay,
@@ -2399,6 +2527,7 @@ ACTION_HANDLERS = {
     "level.set_actor_transform": execute_set_actor_transform,
     "level.delete_actor": execute_delete_actor,
     "level.set_actor_property": execute_set_actor_property,
+    "project.inspect_state": execute_project_state,
     "project.save": execute_save_project,
     "recipe.validate": execute_recipe_validate,
     "recipe.execute": execute_recipe_execute,
@@ -2573,7 +2702,9 @@ def main():
         "errors": [],
     }
     try:
-        document = load_json_file(ACTIONS_FILE)
+        document = globals().get("CLAIMED_DOCUMENT")
+        if document is None:
+            document = load_json_file(ACTIONS_FILE)
         if isinstance(document, dict) and isinstance(document.get("run_id"), str):
             result["run_id"] = document["run_id"]
         require(set(ACTION_HANDLERS) == set(_CONTRACT["ACTION_SCHEMAS"]),
@@ -2636,7 +2767,7 @@ def main():
                 command_result = execute_command(command)
                 result["commands"].append(command_result)
                 merge_changed(result["changed_objects"], command_result["changed_objects"])
-                command_status[command_id] = True
+                command_status[command_id] = bool(command_result.get("success")) and not command_result.get("skipped", False)
             except Exception as error:
                 error_text = str(error)
                 log_error(command_id + ": " + error_text)

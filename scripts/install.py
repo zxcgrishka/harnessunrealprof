@@ -258,6 +258,7 @@ def install(args):
     mappings = [
         (REPO_ROOT / "unreal_harness/action_contract.py", project_root / "Content/Python/action_contract.py"),
         (TEMPLATE_ROOT / "Content/Python/backend_registry.py", project_root / "Content/Python/backend_registry.py"),
+        (TEMPLATE_ROOT / "Content/Python/mcp_proxy.py", project_root / "Content/Python/mcp_proxy.py"),
         (TEMPLATE_ROOT / "Content/Python/execute_actions.py", project_root / "Content/Python/execute_actions.py"),
         (TEMPLATE_ROOT / "Content/Python/init_unreal.py", project_root / "Content/Python/init_unreal.py"),
         (TEMPLATE_ROOT / "Content/Python/actions.example.json", project_root / "Content/Python/actions.json"),

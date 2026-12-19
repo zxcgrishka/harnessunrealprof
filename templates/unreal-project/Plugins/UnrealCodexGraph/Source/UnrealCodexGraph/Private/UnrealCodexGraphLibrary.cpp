@@ -866,6 +866,14 @@ FString UUnrealCodexGraphLibrary::ConnectPins(
     {
         return UnrealCodexGraph::Error(Response.Message.ToString());
     }
+    // K2 may insert a conversion node (for example float -> string).
+    // Permit it only on two unused pins. Never authorize BREAK_OTHERS or promotion.
+    const bool bIsolatedConversion = Response.Response == CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE
+        && FromPin->LinkedTo.IsEmpty() && ToPin->LinkedTo.IsEmpty();
+    if (Response.Response != CONNECT_RESPONSE_MAKE && !bIsolatedConversion)
+    {
+        return UnrealCodexGraph::Error(TEXT("Connection requires a link replacement, promotion or non-isolated conversion. Disconnect explicitly or use separate conversion nodes."));
+    }
     const FScopedTransaction Transaction(NSLOCTEXT("UnrealCodexGraph", "ConnectPins", "Connect Blueprint pins"));
     Blueprint->Modify();
     Graph->Modify();

@@ -20,6 +20,151 @@ ACTION_FIXTURE = ROOT / "tests/fixtures/actions-v0.1.json"
 
 
 class ExecutorContractTests(unittest.TestCase):
+    def test_raycast_reads_editor_world_without_changing_scene(self):
+        for case in ('hit', 'miss', 'nonblocking', 'no_actor', 'no_world'):
+            with self.subTest(case=case):
+                calls = []
+                world = object()
+                def vector(x, y, z):
+                    return types.SimpleNamespace(x=x, y=y, z=z)
+                actor = types.SimpleNamespace(get_path_name=lambda: '/Game/Test.Test:PersistentLevel.Ground',
+                                              get_actor_label=lambda: 'Ground')
+                def trace(*args):
+                    calls.append(args)
+                    return None if case == 'miss' else types.SimpleNamespace(to_tuple=break_result)
+                def break_result():
+                    return (case != 'nonblocking', False, 0.5, 50.0, vector(0, 0, 0),
+                            vector(1, 2, 3), vector(0, 0, 1), vector(0, 0, 1), None,
+                            None if case == 'no_actor' else actor)
+                def configure(unreal):
+                    unreal.Vector = vector
+                    unreal.UnrealEditorSubsystem = object()
+                    subsystem = types.SimpleNamespace(get_editor_world=lambda: None if case == 'no_world' else world)
+                    unreal.get_editor_subsystem = lambda cls: subsystem
+                    unreal.TraceTypeQuery = types.SimpleNamespace(TRACE_TYPE_QUERY1='visibility')
+                    unreal.DrawDebugTrace = types.SimpleNamespace(NONE='none')
+                    unreal.SystemLibrary = types.SimpleNamespace(line_trace_single=trace)
+                result = self.run_document({'commands': [
+                    {'id': 'trace', 'action': 'level.raycast',
+                     'arguments': {'start': [1, 2, 53], 'end': [1, 2, -47], 'trace_complex': True}}
+                ]}, configure)
+                self.assertEqual(result['changed_objects'], [])
+                if case == 'no_world':
+                    self.assertFalse(result['success'])
+                    self.assertEqual(calls, [])
+                    continue
+                self.assertTrue(result['success'], result)
+                self.assertEqual(calls, [(world, vector(1, 2, 53), vector(1, 2, -47),
+                                          'visibility', True, [], 'none', True)])
+                data = result['commands'][0]['data']
+                if case in ('miss', 'nonblocking'):
+                    self.assertEqual(data, {'hit': False})
+                else:
+                    self.assertTrue(data['hit'])
+                    self.assertEqual(data['location'], [1, 2, 3])
+                    self.assertEqual(data['normal'], [0, 0, 1])
+                    self.assertEqual(data['distance'], 50.0)
+                    if case == 'no_actor':
+                        self.assertNotIn('actor_path', data)
+                    else:
+                        self.assertEqual(data['actor_label'], 'Ground')
+                        self.assertEqual(data['actor_path'], actor.get_path_name())
+
+    def test_primitive_material_is_validated_before_spawn_and_visible_to_inspection(self):
+        path = "/Game/Aurora/Materials/M_Titanium.M_Titanium"
+        for case in ('valid', 'wrong_type', 'missing'):
+            valid = case == 'valid'
+            with self.subTest(case=case):
+                actors, spawned = [], []
+                class MaterialInterface:
+                    def get_path_name(self):
+                        return path
+                material = MaterialInterface() if valid else (None if case == 'missing' else object())
+                slots = [None]
+                component = types.SimpleNamespace(
+                    get_editor_property=lambda name: None,
+                    get_num_materials=lambda: len(slots),
+                    get_material=lambda index: slots[index],
+                    set_material=lambda index, value: slots.__setitem__(index, value),
+                )
+                vector = types.SimpleNamespace(x=0, y=0, z=0)
+                rotation = types.SimpleNamespace(pitch=0, yaw=0, roll=0)
+                actor = types.SimpleNamespace(
+                    label="Platform", get_name=lambda: "Platform",
+                    get_actor_label=lambda: actor.label,
+                    set_actor_label=lambda value: setattr(actor, "label", value),
+                    get_class=lambda: types.SimpleNamespace(get_path_name=lambda: "/Script/Engine.StaticMeshActor"),
+                    get_path_name=lambda: "/Game/Test.Test:PersistentLevel.Platform",
+                    set_actor_scale3d=lambda value: None, get_actor_scale3d=lambda: vector,
+                    get_actor_location=lambda: vector, get_actor_rotation=lambda: rotation,
+                    is_hidden_ed=lambda: False, tags=[], static_mesh_component=component,
+                )
+                def spawn(*args):
+                    spawned.append(args)
+                    actors.append(actor)
+                    return actor
+                def configure(unreal):
+                    unreal.ScopedEditorTransaction = lambda name: types.SimpleNamespace(cancel=lambda: None)
+                    unreal.MaterialInterface = MaterialInterface
+                    unreal.load_asset = lambda asset: material if asset == path else types.SimpleNamespace(
+                        get_path_name=lambda: asset,
+                        get_class=lambda: types.SimpleNamespace(get_path_name=lambda: "/Script/Engine.StaticMesh"))
+                    unreal.Vector = lambda x, y, z: vector
+                    unreal.Rotator = lambda **kwargs: rotation
+                    unreal.EditorActorSubsystem = object()
+                    subsystem = types.SimpleNamespace(get_all_level_actors=lambda: actors, spawn_actor_from_object=spawn)
+                    unreal.get_editor_subsystem = lambda cls: subsystem
+                result = self.run_document({"commands": [
+                    {"id": "create", "action": "level.create_primitive",
+                     "arguments": {"shape": "cylinder", "actor_label": "Platform", "material": path}},
+                    {"id": "inspect", "action": "level.inspect", "depends_on": ["create"],
+                     "arguments": {"actor_label": "Platform"}},
+                ]}, configure)
+                self.assertEqual(result["success"], valid, result)
+                self.assertEqual(bool(spawned), valid, result)
+                if valid:
+                    self.assertIs(slots[0], material)
+                    self.assertEqual(result["commands"][1]["data"]["actors"][0]["material"], path)
+                else:
+                    self.assertEqual(result["changed_objects"], [])
+
+    def test_level_inspect_reports_material_paths_for_each_mesh_slot(self):
+        vector = types.SimpleNamespace(x=0, y=0, z=0)
+        rotation = types.SimpleNamespace(pitch=0, yaw=0, roll=0)
+        titanium = types.SimpleNamespace(get_path_name=lambda: "/Game/Aurora/Materials/M_Titanium.M_Titanium")
+        steel = types.SimpleNamespace(get_path_name=lambda: "/Game/Aurora/Materials/M_Steel.M_Steel")
+        slots = [titanium, None, steel]
+        component = types.SimpleNamespace(
+            get_editor_property=lambda name: None,
+            get_num_materials=lambda: len(slots),
+            get_material=lambda index: slots[index],
+        )
+        actor = types.SimpleNamespace(
+            get_name=lambda: "Platform",
+            get_actor_label=lambda: "Aurora_Reactor",
+            get_class=lambda: types.SimpleNamespace(get_path_name=lambda: "/Script/Engine.StaticMeshActor"),
+            get_path_name=lambda: "/Game/Test.Test:PersistentLevel.Platform",
+            get_actor_location=lambda: vector,
+            get_actor_rotation=lambda: rotation,
+            get_actor_scale3d=lambda: vector,
+            is_hidden_ed=lambda: False,
+            tags=[],
+            static_mesh_component=component,
+        )
+
+        def configure(unreal):
+            subsystem = types.SimpleNamespace(get_all_level_actors=lambda: [actor])
+            unreal.EditorActorSubsystem = object()
+            unreal.get_editor_subsystem = lambda cls: subsystem
+
+        result = self.run_document({"commands": [
+            {"id": "inspect", "action": "level.inspect", "arguments": {"actor_label": "Aurora_Reactor"}}
+        ]}, configure)
+        self.assertTrue(result["success"], result)
+        record = result["commands"][0]["data"]["actors"][0]
+        self.assertEqual(record["material"], titanium.get_path_name())
+        self.assertEqual(record["materials"], [titanium.get_path_name(), None, steel.get_path_name()])
+
     def test_play_sublevel_lookup_requires_unique_exact_path_in_current_world(self):
         names = {"object_path", "editor_world_path", "find_play_actor", "require", "HarnessError"}
         nodes = [node for node in ast.parse(EXECUTOR.read_text(encoding="utf-8")).body

@@ -45,6 +45,7 @@ def create_project(output, force=False, graph_plugin_package=None):
                 shutil.copytree(str(graph_plugin_package), str(output / source.name / "UnrealCodexGraph"))
             else:
                 shutil.copytree(str(source), str(output / source.name), ignore=shutil.ignore_patterns("UnrealCodexGraph"))
+    shutil.copytree(SKILL_ROOT, output / ".agents/skills/unreal-game-builder")
     shutil.copyfile(REPO_ROOT / "unreal_harness/action_contract.py", output / "Content/Python/action_contract.py")
     return output / "UnrealCodexHarnessSmoke.uproject"
 

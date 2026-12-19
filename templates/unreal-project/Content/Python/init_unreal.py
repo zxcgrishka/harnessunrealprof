@@ -3,6 +3,7 @@ import json
 import runpy
 import time
 import traceback
+import hashlib
 
 import unreal
 
@@ -101,7 +102,7 @@ def execute_actions():
     _is_executing = True
     try:
         watcher_log("Executing actions.json")
-        namespace = runpy.run_path(EXECUTOR_FILE, run_name="__main__")
+        namespace = runpy.run_path(EXECUTOR_FILE, run_name="__main__", init_globals={"CLAIMED_DOCUMENT": _claimed_document})
         _deferred_play = namespace.get("DEFERRED_PLAY", [])
         watcher_log("Waiting for Play test" if _deferred_play else "Execution finished")
     except Exception as error:
@@ -109,6 +110,34 @@ def execute_actions():
         watcher_error(traceback.format_exc())
     finally:
         _is_executing = False
+
+
+_claimed_document = None
+
+
+def claim_request():
+    """Durable exclusive claim. An interrupted execution remains uncertain."""
+    with open(ACTIONS_FILE, encoding="utf-8-sig") as handle:
+        document = json.load(handle)
+    global _claimed_document
+    _claimed_document = None
+    identity = document.get("run_id")
+    if not identity:
+        identity = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    directory = os.path.join(SCRIPT_DIR, "harness.claims")
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, hashlib.sha256(str(identity).encode("utf-8")).hexdigest())
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        watcher_log("Request already claimed; inspect its result before retrying")
+        return False
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump({"run_id": document.get("run_id"), "pid": os.getpid()}, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    _claimed_document = document
+    return True
 
 
 def watcher_tick(delta_time):
@@ -143,7 +172,7 @@ def watcher_tick(delta_time):
         if current_signature == _executed_signature:
             return
         _executed_signature = current_signature
-        if state != "acknowledged":
+        if state != "acknowledged" and claim_request():
             execute_actions()
     except Exception as error:
         watcher_error(str(error))

@@ -127,7 +127,7 @@
           "id": "save_castle_assets",
           "action": "project.save",
           "depends_on": ["spawn_castle"],
-          "arguments": {"save_assets":true,"save_level":false}
+          "arguments": {"save_assets":true,"save_level":false,"asset_paths":["/Game/CodexGenerated/ToyCastlePatterned/BP_ToyCastlePatterned.BP_ToyCastlePatterned"]}
         }
       ]
     }

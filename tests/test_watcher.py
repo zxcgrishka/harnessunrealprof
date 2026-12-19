@@ -12,6 +12,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WatcherTests(unittest.TestCase):
+    def test_two_consumers_and_restart_share_durable_execution_claim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copy2(ROOT / 'templates/unreal-project/Content/Python/init_unreal.py', root / 'init_unreal.py')
+            (root / 'actions.json').write_text('{}')
+            fake = types.SimpleNamespace(log=lambda _: None, log_error=self.fail,
+                                         register_slate_post_tick_callback=lambda callback: callback)
+            with patch.dict(sys.modules, {'unreal': fake}):
+                first = runpy.run_path(str(root / 'init_unreal.py'))
+                second = runpy.run_path(str(root / 'init_unreal.py'))
+                document = {'run_id': 'one-write', 'commands': []}
+                (root / 'actions.json').write_text(json.dumps(document))
+                (root / 'harness.pending.json').write_text(json.dumps(document))
+                self.assertTrue(first['claim_request']())
+                self.assertFalse(second['claim_request']())
+                restarted = runpy.run_path(str(root / 'init_unreal.py'))
+                self.assertFalse(restarted['claim_request']())
+                (root / 'actions.json').write_text(json.dumps({'run_id': 'another-write'}))
+                (root / 'execute_actions.py').write_text(
+                    "from pathlib import Path\nPath(__file__).with_name('claimed').write_text(CLAIMED_DOCUMENT['run_id'])\n")
+                first['execute_actions']()
+                self.assertEqual((root / 'claimed').read_text(), 'one-write')
+
     def test_live_cli_batches_run_once_without_manual_write_delay(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

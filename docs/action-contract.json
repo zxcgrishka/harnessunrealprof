@@ -856,6 +856,9 @@
             "type": "string",
             "minLength": 1,
             "pattern": "^/"
+          },
+          "save": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -3302,7 +3305,7 @@
       "name": "level.create_primitive",
       "mutates": true,
       "mutating": true,
-      "description": "Place built-in cube, sphere, cylinder, cone or plane geometry directly in the current level. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.",
+      "description": "Place a cube, sphere, cylinder, cone or plane. Use material for an existing material asset path in slot 0, exclusive with color, metallic and roughness. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -3369,6 +3372,11 @@
             "minimum": 0,
             "maximum": 1
           },
+          "material": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/(?:Game|Engine)(?:/|$)"
+          },
           "attach_to": {
             "type": "string",
             "minLength": 1
@@ -3418,7 +3426,7 @@
       ],
       "result_schema": {},
       "usage": {
-        "purpose": "Place built-in cube, sphere, cylinder, cone or plane geometry directly in the current level. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.",
+        "purpose": "Place a cube, sphere, cylinder, cone or plane. Use material for an existing material asset path in slot 0, exclusive with color, metallic and roughness. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.",
         "required_arguments": [
           "shape",
           "actor_label"
@@ -3514,7 +3522,7 @@
       "name": "level.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "Read current-level actors, including name, label, class, path, transform and tags. Filter by tag to find targets for Play assertions.",
+      "description": "Read actors with label, transform, primitive, material (slot 0 object path), materials (paths by slot), name, class, path and tags. Filter by tag to find targets for Play assertions.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -3638,12 +3646,29 @@
                   "minItems": 4,
                   "maxItems": 4
                 },
+                "metallic": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "roughness": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
                 "attach_to": {
                   "type": "string",
                   "minLength": 1
                 },
                 "hidden": {
                   "type": "boolean"
+                },
+                "material": {},
+                "materials": {
+                  "type": "array",
+                  "items": {},
+                  "minItems": 0,
+                  "maxItems": 2000
                 },
                 "tags": {
                   "type": "array",
@@ -3701,12 +3726,137 @@
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Read current-level actors, including name, label, class, path, transform and tags. Filter by tag to find targets for Play assertions.",
+        "purpose": "Read actors with label, transform, primitive, material (slot 0 object path), materials (paths by slot), name, class, path and tags. Filter by tag to find targets for Play assertions.",
         "required_arguments": [],
         "access": "read",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
-        "result": "actors with exact name, label, class, path, location, rotation, scale; total and truncated.",
+        "result": "actors with exact name, label, class, path, location, rotation, scale, material (slot 0) and materials (paths by slot, null for empty); total and truncated.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "level.raycast",
+      "mutates": false,
+      "mutating": false,
+      "description": "Trace the first blocking hit in the editor world from start to end in cm. For ground height trace vertically and check hit, location, normal and actor. One ray cannot establish footprint clearance.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "end": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "trace_complex": {
+            "type": "boolean"
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "level_raycast",
+        "action": "level.raycast",
+        "arguments": {
+          "start": [
+            0,
+            0,
+            20000
+          ],
+          "end": [
+            0,
+            0,
+            -20000
+          ]
+        }
+      },
+      "workflow": "scene",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "hit": {
+            "type": "boolean"
+          },
+          "location": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "normal": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "distance": {
+            "type": "number"
+          },
+          "actor_label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "actor_path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          }
+        },
+        "required": [
+          "hit"
+        ],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Trace the first blocking hit in the editor world from start to end in cm. For ground height trace vertically and check hit, location, normal and actor. One ray cannot establish footprint clearance.",
+        "required_arguments": [
+          "start",
+          "end"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "hit boolean. On a blocking hit, location (impact point in cm), normal, distance in cm and optional actor_path and actor_label.",
         "side_effects": "No project mutation.",
         "permissions": [
           "project.read"
@@ -3735,6 +3885,16 @@
           "actor_label": {
             "type": "string",
             "minLength": 1
+          },
+          "actor_path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "expected_world": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
           },
           "property": {
             "type": "string",
@@ -3831,6 +3991,16 @@
           "actor_label": {
             "type": "string",
             "minLength": 1
+          },
+          "actor_path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "expected_world": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
           },
           "transform": {
             "type": "object",
@@ -4096,7 +4266,7 @@
       "name": "material.create",
       "mutates": true,
       "mutating": true,
-      "description": "Create a simple material with BaseColor, Metallic and Roughness; creation saves it.",
+      "description": "Create a simple material with BaseColor, Metallic and Roughness; creation saves it unless save=false.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -4138,6 +4308,9 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          },
+          "save": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -4178,7 +4351,7 @@
       ],
       "result_schema": {},
       "usage": {
-        "purpose": "Create a simple material with BaseColor, Metallic and Roughness; creation saves it.",
+        "purpose": "Create a simple material with BaseColor, Metallic and Roughness; creation saves it unless save=false.",
         "required_arguments": [
           "folder",
           "name"
@@ -4366,6 +4539,9 @@
             "minLength": 1,
             "pattern": "^/Game(?:/|$)"
           },
+          "save": {
+            "type": "boolean"
+          },
           "conflict_mode": {
             "type": "string",
             "enum": [
@@ -4461,6 +4637,9 @@
               "type": "boolean"
             }
           },
+          "save": {
+            "type": "boolean"
+          },
           "conflict_mode": {
             "type": "string",
             "enum": [
@@ -4500,7 +4679,7 @@
         "access": "write",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
-        "result": "Names of changed scalar/vector/static switch parameters and material_instance identity; saves the instance.",
+        "result": "Names of changed scalar/vector/static switch parameters and material_instance identity; saves the instance unless save=false.",
         "side_effects": "May change project objects; save behavior follows the action contract.",
         "permissions": [
           "project.write"
@@ -4935,10 +5114,70 @@
       }
     },
     {
+      "name": "project.inspect_state",
+      "mutates": false,
+      "mutating": false,
+      "description": "Read dirty content/map packages and dependencies of explicitly requested packages.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "package_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^/Game(?:/|$)"
+            },
+            "minItems": 0,
+            "maxItems": 200
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "project_inspect_state",
+        "action": "project.inspect_state",
+        "arguments": {}
+      },
+      "workflow": null,
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Read dirty content/map packages and dependencies of explicitly requested packages.",
+        "required_arguments": [],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
       "name": "project.save",
       "mutates": true,
       "mutating": true,
-      "description": "Persist level/assets explicitly; do not add this to inspection tasks.",
+      "description": "Save only the current level by default. With save_assets=true provide asset_paths and explicitly request save_level=true only if also saving the map.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -4947,6 +5186,16 @@
           },
           "save_assets": {
             "type": "boolean"
+          },
+          "asset_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^/Game(?:/|$)"
+            },
+            "minItems": 1,
+            "maxItems": 2000
           },
           "conflict_mode": {
             "type": "string",
@@ -4974,7 +5223,7 @@
       "discovery_probes": [],
       "result_schema": {},
       "usage": {
-        "purpose": "Persist level/assets explicitly; do not add this to inspection tasks.",
+        "purpose": "Save only the current level by default. With save_assets=true provide asset_paths and explicitly request save_level=true only if also saving the map.",
         "required_arguments": [],
         "access": "write",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",

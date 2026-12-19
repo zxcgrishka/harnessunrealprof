@@ -24,7 +24,7 @@ OPTIONAL_UE58_PLUGINS = (
 REQUIRED_FILES = (
     "Content/Python/execute_actions.py",
     "Content/Python/action_contract.py",
-    "Content/Python/backend_registry.py",
+    "Content/Python/backend_registry.py", "Content/Python/mcp_proxy.py",
     "Content/Python/init_unreal.py",
     "Content/Python/actions.json",
     ".agents/skills/unreal-game-builder/SKILL.md",
@@ -124,7 +124,7 @@ def validate(root):
         checks.append("source-machine absolute paths are absent")
 
     with tempfile.TemporaryDirectory(prefix="unreal-harness-pycompile-") as cache_dir:
-        for relative in ("Content/Python/execute_actions.py", "Content/Python/init_unreal.py", "Content/Python/action_contract.py", "Content/Python/backend_registry.py"):
+        for relative in ("Content/Python/execute_actions.py", "Content/Python/init_unreal.py", "Content/Python/action_contract.py", "Content/Python/backend_registry.py", "Content/Python/mcp_proxy.py"):
             path = root / relative
             if path.is_file():
                 try:
@@ -153,7 +153,7 @@ def validate(root):
             handler_actions = action_handlers_from_python(executor_path)
             distribution = Path(__file__).resolve().parents[1] / "unreal_harness/action_contract.py"
             runtime_source = distribution.parent.parent / "templates/unreal-project/Content/Python"
-            for filename in ("execute_actions.py", "backend_registry.py", "init_unreal.py"):
+            for filename in ("execute_actions.py", "backend_registry.py", "mcp_proxy.py", "init_unreal.py"):
                 installed_runtime = root / "Content/Python" / filename
                 if installed_runtime.is_file() and installed_runtime.read_text(encoding="utf-8-sig") != (runtime_source / filename).read_text(encoding="utf-8-sig"):
                     errors.append("Installed " + filename + " is outdated or modified; update with install.py --runtime-only")

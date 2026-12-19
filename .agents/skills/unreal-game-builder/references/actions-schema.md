@@ -282,7 +282,7 @@ Returns class, parent, expression count, and discoverable scalar/vector/static-s
 
 ## `material_instance.set_parameters`
 
-Parameter maps are optional. Parameter names must exist in the parent material.
+Parameter maps are optional. Parameter names must exist in the parent material. Set save=false to leave the changes unsaved.
 
 ```json
 {"id":"params","action":"material_instance.set_parameters","arguments":{"material_instance":"/Game/AI/Materials/MI_IronDark.MI_IronDark","scalar":{"Roughness":0.4},"vector":{"Tint":[0.1,0.12,0.15,1.0]},"static_switch":{"UseDetail":true}}}
@@ -388,7 +388,7 @@ Kind-specific fields:
 
 ## `blueprint.graph.connect`
 
-Unreal's K2 schema validates compatibility and may insert conversions. Pin matching ignores case, spaces, and underscores.
+Unreal's K2 schema validates compatibility. Automatic conversion is allowed only between two unused pins. Link replacement requires a separate explicit disconnect. Pin matching ignores case, spaces, and underscores.
 
 ```json
 {"id":"wire","action":"blueprint.graph.connect","arguments":{"blueprint":"/Game/AI/Blueprints/BP_Test.BP_Test","graph":"EventGraph","from":{"node":"begin_play","pin":"then"},"to":{"node":"branch","pin":"execute"}}}
@@ -422,6 +422,20 @@ Disconnects one link using `from` and `to` endpoint objects, or every link on a 
 ```json
 {"id":"unwire_pin","action":"blueprint.graph.disconnect","arguments":{"blueprint":"/Game/AI/Blueprints/BP_Test.BP_Test","node":"branch","pin":"execute","all":true}}
 ```
+## `level.raycast`
+
+Trace a line in the current editor world on TraceTypeQuery1 (normally Visibility).
+Use world coordinates in centimeters. The optional `trace_complex` defaults to false.
+
+```json
+{"id":"ground","action":"level.raycast","arguments":{"start":[-4000,0,20000],"end":[-4000,0,-20000]}}
+```
+
+A miss returns `hit: false`. A blocking hit includes `location`, `normal`,
+`distance` and, when available, `actor_label` and `actor_path`. Check the
+actor before interpreting a surface as terrain. Sample the center and perimeter
+and inspect surrounding actors before placement. Rays only detect loaded blocking geometry.
+
 ## `level.inspect`
 
 Arguments: `query`, exact `class`, `selected_only`, and `limit` (1–5000).
@@ -429,7 +443,8 @@ For an exact match use `actor_path` or `actor_label`.
 The `tag` filter matches actors with that Unreal tag, and actor records include their tags.
 Actor records include native world bounds (`origin`, `extent`) when available,
 and `static_mesh` for mesh actors. World origin is not necessarily the geometric
-center of the relevant map geometry.
+center of the relevant map geometry. Static mesh actors expose `material` (slot 0)
+and `materials` (object paths in slot order, null for empty slots).
 
 ```json
 {"id":"level","action":"level.inspect","arguments":{"query":"Enemy","limit":200}}
@@ -444,6 +459,9 @@ required; optional `transform` supplies location (centimeters), rotation
 The source must exist in the running engine; a missing source fails before
 creation. Labels default to conflict mode `fail`; explicit `reuse`/`update`
 require a compatible source mesh. Does not save the level automatically.
+Use `material` to assign an existing material or material instance to slot 0.
+Omit `color`, `metallic` and `roughness` when supplying a material path.
+Verify `label` and `material` together in the same actor record using the full object path.
 
 ```json
 {"id":"block","action":"level.create_primitive","arguments":{"shape":"cube","actor_label":"ExampleBlock","transform":{"location":[0,0,100],"scale":[2,1,1]}}}
@@ -475,7 +493,7 @@ Supply `tags` to give a spawned actor stable selectors for level inspection and 
 
 ## `level.set_actor_transform`
 
-Identify exactly one actor by `actor_name` or `actor_label`. Omitted transform fields retain their current values.
+Identify exactly one actor by `actor_name` or `actor_label`. Bind edits to the inspected `actor_path` and `expected_world` to reject map switches. Omitted transform fields retain their current values.
 
 ```json
 {"id":"move","action":"level.set_actor_transform","arguments":{"actor_label":"Test Actor","transform":{"location":[100,200,100]}}}
@@ -500,12 +518,18 @@ Sets one reflected editor property on exactly one actor.
 {"id":"tag","action":"level.set_actor_property","arguments":{"actor_label":"Test Actor","property":"tags","value":["Codex"]}}
 ```
 
+## `project.inspect_state`
+
+Read current world, dirty packages and dependencies. Optional package_paths accepts up to 200 project packages. Require complete=true before writing.
+
 ## `project.save`
+
+Saves the current level by default. Asset saves default to false. With save_assets=true, supply explicit asset_paths. Unrelated dirty packages are never globally saved.
 
 Mutating commands participate in editor Undo transactions. Persistence is explicit through this action unless a command's own `save` option is enabled.
 
 ```json
-{"id":"save","action":"project.save","depends_on":["spawn"],"arguments":{"save_level":true,"save_assets":true}}
+{"id":"save","action":"project.save","depends_on":["spawn"],"arguments":{"save_level":true,"save_assets":false}}
 ```
 
 ## `gameplay.inspect_level`

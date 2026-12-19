@@ -23,11 +23,11 @@ The runtime files are relative to the project root:
 ## Change workflow
 
 - Inspect before changing existing state: use `content.list`, `asset.inspect`, `blueprint.inspect`, `blueprint.graph.inspect`, or `level.inspect` as appropriate.
-- Build one complete UTF-8 `actions.json`. Use unique IDs and `depends_on` for commands that require earlier results.
+- Build a declarative document with unique command IDs and `depends_on` for required earlier results. Submit it through the host CLI or `unreal_harness.execution.FileExecutionTransport(project_root).submit(document)`. The transport acquires the project lock, publishes the pending marker and correlates the response. Do not write the live mailbox directly.
 - For a broad or uncertain batch, first submit the same document with `dry_run: true`, review the returned plan, then remove `dry_run` and execute.
 - For repeated layouts, use document-level recipes with `$repeat`, `$mirror`, and `$grid` instead of duplicating commands or operations. Choose `fail`, `reuse`, or `update` explicitly for recipe conflicts; dry-run the expanded plan before a large mutation.
 - Add `project.save` after mutations that must persist. Prefer command-level `save: false` when a later explicit save covers the batch.
-- Record the previous modification time of `result.json`, write `actions.json`, wait up to 30 seconds for a change, then read the complete result.
+- Match the returned `run_id` to the submitted request and validate per-command outcomes. A timestamp change cannot confirm execution. If a request times out, reconcile its pending marker and archived result before retrying. A durable watcher claim prevents a second consumer from replaying the same run ID.
 - On failure, report the first failed command, stable `error_code`, and message. Review `changed_objects` before retrying because it records objects touched by the failed batch. Make at most two automatic corrections that remain within the user's request.
 
 ## Blueprint graphs
@@ -49,4 +49,4 @@ Unreal 5.8 can expose its own experimental MCP server when `ModelContextProtocol
 - Do not add arbitrary Python or shell execution to command JSON.
 - Require confirmation immediately before deletion, replacement, or a large change to existing objects. Only single loaded actor deletion is supported, via the operator confirmation flow. Asset deletion, mass deletion and Blueprint replacement are unavailable.
 - Preserve existing assets. Never set `replace_existing` automatically.
-- If `result.json` does not update, ask the user to confirm Unreal Editor is open and the Output Log contains `[AI WATCHER] Watcher started`.
+- If execution remains unconfirmed, inspect the task audit and runtime status through the host. Preserve pending requests and consumer claims. Never delete them to force an uncertain mutation to replay.

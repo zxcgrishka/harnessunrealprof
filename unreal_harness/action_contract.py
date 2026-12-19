@@ -11,7 +11,6 @@ import json
 import math
 import re
 from itertools import product
-from typing import Any
 
 CONTRACT_VERSION = "1.0"
 MAX_COMMANDS = 200
@@ -131,14 +130,14 @@ action("asset.create", {**CREATE, "class": PATH, "asset_class": PATH, "factory":
 action("asset.duplicate", {"source": GAME, "destination": GAME}, ["source", "destination"], True)
 action("asset.save", {k: arr(GAME, 1) for k in ("assets", "asset_paths", "packages", "package_paths")}, mutates=True,
        anyOf=[{"required": [k]} for k in ("assets", "asset_paths", "packages", "package_paths")])
-action("material.create", {**CREATE, "base_color": COLOR, "metallic": UNIT, "roughness": UNIT}, ["folder", "name"], True,
-       "Create a simple material with BaseColor, Metallic and Roughness; creation saves it.",
+action("material.create", {**CREATE, "base_color": COLOR, "metallic": UNIT, "roughness": UNIT, "save": BOOL}, ["folder", "name"], True,
+       "Create a simple material with BaseColor, Metallic and Roughness; creation saves it unless save=false.",
        {"folder": "/Game/Materials", "name": "M_Example", "base_color": [0.1, 0.2, 0.8, 1], "metallic": 1, "roughness": 0.3})
 action("material.inspect", {"material": GAME}, ["material"])
-action("material_instance.create", {"folder": GAME, "name": NAME, "parent": GAME}, ["folder", "name", "parent"], True)
+action("material_instance.create", {"folder": GAME, "name": NAME, "parent": GAME, "save": BOOL}, ["folder", "name", "parent"], True)
 action("material_instance.set_parameters", {"material_instance": GAME, "scalar": dict(MAP, additionalProperties=NUM),
-       "vector": dict(MAP, additionalProperties=COLOR), "static_switch": dict(MAP, additionalProperties=BOOL)}, ["material_instance"], True)
-action("blueprint.create", {**CREATE, "parent_class": PATH}, ["folder", "name", "parent_class"], True,
+       "vector": dict(MAP, additionalProperties=COLOR), "static_switch": dict(MAP, additionalProperties=BOOL), "save": BOOL}, ["material_instance"], True)
+action("blueprint.create", {**CREATE, "parent_class": PATH, "save": BOOL}, ["folder", "name", "parent_class"], True,
        "Create a Blueprint asset; components are added using blueprint.edit.",
        {"folder": "/Game/Blueprints", "name": "BP_Example", "parent_class": "/Script/Engine.Actor"})
 action("blueprint.inspect", BLUEPRINT, ["blueprint"])
@@ -159,9 +158,12 @@ action("blueprint.graph.remove_node", {**GRAPH, "node": STR, "node_id": STR}, ["
        anyOf=[{"required": ["node"]}, {"required": ["node_id"]}])
 action("blueprint.graph.disconnect", {**GRAPH, "from": ENDPOINT, "to": ENDPOINT, "all": BOOL, "node": STR, "pin": STR}, ["blueprint"], True,
        anyOf=[{"required": ["from", "to"]}, {"required": ["all", "node", "pin"], "properties": {"all": {"const": True}}}])
+action("level.raycast", {"start": VECTOR, "end": VECTOR, "trace_complex": BOOL}, ["start", "end"],
+       description="Trace the first blocking hit in the editor world from start to end in cm. For ground height trace vertically and check hit, location, normal and actor. One ray cannot establish footprint clearance.",
+       example={"start": [0, 0, 20000], "end": [0, 0, -20000]})
 action("level.inspect", {"query": {"type": "string"}, "class": PATH, "selected_only": BOOL, "actor_path": PATH, "actor_label": STR, "tag": STR,
        "limit": {"type": "integer", "minimum": 1, "maximum": 5000}},
-       description="Read current-level actors, including name, label, class, path, transform and tags. Filter by tag to find targets for Play assertions.",
+       description="Read actors with label, transform, primitive, material (slot 0 object path), materials (paths by slot), name, class, path and tags. Filter by tag to find targets for Play assertions.",
        example={"class": "/Script/Engine.PlayerStart", "limit": 100})
 action("level.spawn_actor", {**ACTOR, "class": PATH, "asset": READ_ASSET, "level": STR, "transform": TRANSFORM,
        "tags": arr(STR, 0, 32)}, [], True,
@@ -170,14 +172,14 @@ action("level.spawn_actor", {**ACTOR, "class": PATH, "asset": READ_ASSET, "level
        example={"class": "/Script/Engine.Actor", "actor_label": "ExampleActor", "transform": {"location": [0, 0, 100]}})
 action('level.create_primitive', {'shape': {'type': 'string', 'enum': list(PRIMITIVE_ASSETS)},
        'actor_label': STR, 'transform': TRANSFORM, 'color': COLOR, 'metallic': UNIT,
-       'roughness': UNIT, 'attach_to': STR}, ['shape', 'actor_label'], True,
-       description='Place built-in cube, sphere, cylinder, cone or plane geometry directly in the current level. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.',
+       'roughness': UNIT, 'material': READ_ASSET, 'attach_to': STR}, ['shape', 'actor_label'], True,
+       description='Place a cube, sphere, cylinder, cone or plane. Use material for an existing material asset path in slot 0, exclusive with color, metallic and roughness. No asset search, class discovery or new Content Browser package is needed. Coordinates are Unreal centimeters (stock primitives are 100x100x100 cm at scale [1,1,1]; cylinder height/axis is local Z, so horizontal axles along Y use rotation [0, 0, 90] and scale [diameter, diameter, width]). Optional color [r,g,b,a], metallic, roughness apply a surface material; optional attach_to parents the actor under an existing actor_label. Inspect label conflicts and verify identity, shape and transform.',
        example={'shape': 'cube', 'actor_label': 'ExampleBlock', 'transform': {'location': [0, 0, 100]}})
-action("level.set_actor_transform", {**ACTOR, "transform": TRANSFORM}, ["transform"], True, anyOf=ACTOR_CHOICE)
+action("level.set_actor_transform", {**ACTOR, "actor_path": PATH, "expected_world": PATH, "transform": TRANSFORM}, ["transform"], True, anyOf=ACTOR_CHOICE)
 action("level.delete_actor", {"actor_path": PATH, "confirmed": dict(BOOL, const=True)}, ["actor_path", "confirmed"], True,
        description="Delete one loaded level actor by exact object path after explicit operator confirmation. Does not save.",
        example={"actor_path": "/Game/Example.Example:PersistentLevel.ExampleActor", "confirmed": True})
-action("level.set_actor_property", {**ACTOR, "property": STR, "value": ANY}, ["property", "value"], True, anyOf=ACTOR_CHOICE)
+action("level.set_actor_property", {**ACTOR, "actor_path": PATH, "expected_world": PATH, "property": STR, "value": ANY}, ["property", "value"], True, anyOf=ACTOR_CHOICE)
 OPTIONAL_CLASS = {"anyOf": [PATH, {"type": "null"}]}
 action("gameplay.inspect_level", description="Read the editor world's GameMode override and its configured default Pawn class. A null override inherits project settings.")
 action("gameplay.set_mode", {"world": PATH, "expected_mode": OPTIONAL_CLASS, "game_mode": OPTIONAL_CLASS},
@@ -208,8 +210,9 @@ PLAY_STEP = {"anyOf": [
 action("gameplay.verify_startup", {"world": PATH, "game_mode": PATH, "pawn": PATH, "steps": arr(PLAY_STEP, 1, 8)},
        ["world", "game_mode", "pawn"], True,
        description="Run a temporary single-player Play session. Assert the actual GameMode and Pawn classes, then optionally run up to eight ordered steps: move the Pawn, inject an Enhanced Input action, or check displacement, overlap or properties. Submit by itself, with Play stopped.")
-action("project.save", {"save_level": BOOL, "save_assets": BOOL}, mutates=True,
-       description="Persist level/assets explicitly; do not add this to inspection tasks.")
+action("project.inspect_state", {"package_paths": arr(GAME, 0, 200)}, description="Read dirty content/map packages and dependencies of explicitly requested packages.")
+action("project.save", {"save_level": BOOL, "save_assets": BOOL, "asset_paths": arr(GAME, 1)}, mutates=True,
+       description="Save only the current level by default. With save_assets=true provide asset_paths and explicitly request save_level=true only if also saving the map.")
 action("backend.capabilities")
 action("backend.describe", {"backend": STR}, ["backend"])
 action("backend.operation", {"backend": STR, "operation": {"enum": ["validate", "inspect", "mutate", "diagnostics"]}, "payload": MAP},
@@ -254,6 +257,7 @@ PURPOSES = {
     "system.capabilities": "Read runtime availability and supported action names; this is not project-state inspection.",
 }
 RESULTS = {
+    'level.raycast': 'hit boolean. On a blocking hit, location (impact point in cm), normal, distance in cm and optional actor_path and actor_label.',
     'level.create_primitive': 'Native actor identity, primitive, source asset/class and created/reused/updated flags. Verify the same actor and its geometry/transform with level.inspect.',
     'system.capabilities': 'Runtime version, available action names and backend/graph availability.',
     'system.describe_actions': 'Canonical argument schemas, mutation flags and examples for registered actions.',
@@ -273,12 +277,12 @@ RESULTS = {
     'material.create': 'Created material asset_path; saves BaseColor, Metallic and Roughness parameters.',
     'material.inspect': 'path, class and named scalar_parameters/vector_parameters/static_switch_parameters with values; parent for instances.',
     'material_instance.create': 'Created material instance asset_path and parent relationship.',
-    'material_instance.set_parameters': 'Names of changed scalar/vector/static switch parameters and material_instance identity; saves the instance.',
+    'material_instance.set_parameters': 'Names of changed scalar/vector/static switch parameters and material_instance identity; saves the instance unless save=false.',
     'blueprint.create': 'Created Blueprint asset_path and parent class.',
     'blueprint.inspect': 'Blueprint identity, components, variables and compile state exposed by the runtime.',
     'blueprint.compile': 'Native compiler diagnostics/status; does not prove requested gameplay works.',
     'blueprint.edit': 'Native results for declared component/variable operations; compile/save follow arguments.',
-    'level.inspect': 'actors with exact name, label, class, path, location, rotation, scale; total and truncated.',
+    'level.inspect': 'actors with exact name, label, class, path, location, rotation, scale, material (slot 0) and materials (paths by slot, null for empty); total and truncated.',
     'level.spawn_actor': 'Spawned actor identity and native state; verify its transform with level.inspect.',
     'level.set_actor_transform': 'Native actor identity and transform mutation result.',
     'level.set_actor_property': 'Native actor identity and reflected property mutation result.',
@@ -290,8 +294,8 @@ RESULTS = {
     'recipe.execute': 'Per-command recipe outcomes and changed objects; partial/unknown outcomes require inspection.',
 }
 ACTOR_RESULT = obj({'name': STR, 'label': STR, 'class': PATH, 'path': PATH, 'primitive': {'enum': list(PRIMITIVE_ASSETS)},
-                    'location': VECTOR, 'rotation': VECTOR, 'scale': VECTOR, 'color': COLOR, 'attach_to': STR, 'hidden': BOOL,
-                    'tags': arr(STR), 'static_mesh': READ_ASSET, 'bounds': obj({'origin': VECTOR, 'extent': VECTOR})})
+                    'location': VECTOR, 'rotation': VECTOR, 'scale': VECTOR, 'color': COLOR, 'metallic': UNIT, 'roughness': UNIT, 'attach_to': STR, 'hidden': BOOL,
+                    'material': ANY, 'materials': arr(ANY), 'tags': arr(STR), 'static_mesh': READ_ASSET, 'bounds': obj({'origin': VECTOR, 'extent': VECTOR})})
 
 
 def PARAMETER_RESULT(value):
@@ -304,6 +308,8 @@ RESULT_SCHEMAS = {
                                  'pawn': OPTIONAL_CLASS}),
     'gameplay.verify_startup': obj({'world': PATH, 'game_mode': PATH, 'controller': PATH,
                                    'pawn': PATH, 'steps': arr(MAP, 1, 8)}),
+    'level.raycast': obj({'hit': BOOL, 'location': VECTOR, 'normal': VECTOR, 'distance': NUM,
+                          'actor_label': STR, 'actor_path': PATH}, ['hit']),
     'level.inspect': obj({'actors': arr(ACTOR_RESULT, 0, 5000), 'total': dict(NUM, minimum=0), 'truncated': BOOL}),
     'content.list': obj({'path': GAME, 'directory_exists': BOOL, 'assets': arr(STR), 'total': dict(NUM, minimum=0), 'truncated': BOOL}),
     'asset.inspect': obj({'path': PATH, 'name': STR, 'class': PATH, 'package': PATH, 'asset_class': ANY, 'exists_on_disk': {'anyOf': [BOOL, {'const': None}]}}),
@@ -563,6 +569,8 @@ def validate_arguments(action_name, arguments, allow_refs=True):
             not isinstance(arguments.get("operation"), str) or not isinstance(arguments.get("backend"), str)):
         raise ActionValidationError("backend.operation permission fields backend/operation must be literal strings, never $ref", "invalid_reference")
     check(arguments, ACTION_SCHEMAS[action_name], action_name, allow_refs)
+    if action_name == 'level.create_primitive' and 'material' in arguments and {'color', 'metallic', 'roughness'} & arguments.keys():
+        raise ActionValidationError("material cannot be combined with color, metallic or roughness", "invalid_arguments")
 
 
 def validate_document(document, *, planner=False, expanded=False, _depth=0):
