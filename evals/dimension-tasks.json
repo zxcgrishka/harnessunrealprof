@@ -1,0 +1,1566 @@
+{
+  "version": 1,
+  "description": "Deterministic synthetic dimensional fixtures. No live model or Unreal execution.",
+  "cases": [
+    {
+      "id": "en-cylinder-0.5-1",
+      "task": "Create cylinder diameter 0.5 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              25.0,
+              25.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cylinder-0.5-10",
+      "task": "Create cylinder diameter 0.5 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cylinder-1-1",
+      "task": "Create cylinder diameter 1 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              50.0,
+              50.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cylinder-1-10",
+      "task": "Create cylinder diameter 1 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              500.0,
+              500.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cylinder-2-1",
+      "task": "Create cylinder diameter 2 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              100.0,
+              100.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cylinder-2-10",
+      "task": "Create cylinder diameter 2 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cylinder-5-1",
+      "task": "Create cylinder diameter 5 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cylinder-5-10",
+      "task": "Create cylinder diameter 5 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              2500.0,
+              2500.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cylinder-20-1",
+      "task": "Create cylinder diameter 20 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cylinder-20-10",
+      "task": "Create cylinder diameter 20 meters height 50 cm named Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              10000.0,
+              10000.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-sphere-0.5-1",
+      "task": "Create sphere diameter 0.5 meters named Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50.0
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              25.0,
+              25.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-sphere-0.5-10",
+      "task": "Create sphere diameter 0.5 meters named Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50.0
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              250.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-sphere-1-1",
+      "task": "Create sphere diameter 1 meters named Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          100
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              50.0,
+              50.0,
+              50.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-sphere-1-10",
+      "task": "Create sphere diameter 1 meters named Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          100
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              500.0,
+              500.0,
+              500.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-sphere-2-1",
+      "task": "Create sphere diameter 2 meters named Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          200
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              100.0,
+              100.0,
+              100.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-sphere-2-10",
+      "task": "Create sphere diameter 2 meters named Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          200
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              1000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-sphere-5-1",
+      "task": "Create sphere diameter 5 meters named Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          500
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              250.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-sphere-5-10",
+      "task": "Create sphere diameter 5 meters named Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          500
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              2500.0,
+              2500.0,
+              2500.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-sphere-20-1",
+      "task": "Create sphere diameter 20 meters named Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          2000
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              1000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-sphere-20-10",
+      "task": "Create sphere diameter 20 meters named Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          2000
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              10000.0,
+              10000.0,
+              10000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cube-0.5-1",
+      "task": "Create cube side 0.5 meters named Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50.0
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              25.0,
+              25.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cube-0.5-10",
+      "task": "Create cube side 0.5 meters named Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50.0
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              250.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cube-1-1",
+      "task": "Create cube side 1 meters named Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          100
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              50.0,
+              50.0,
+              50.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cube-1-10",
+      "task": "Create cube side 1 meters named Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          100
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              500.0,
+              500.0,
+              500.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cube-2-1",
+      "task": "Create cube side 2 meters named Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          200
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              100.0,
+              100.0,
+              100.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cube-2-10",
+      "task": "Create cube side 2 meters named Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          200
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              1000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cube-5-1",
+      "task": "Create cube side 5 meters named Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          500
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              250.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cube-5-10",
+      "task": "Create cube side 5 meters named Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          500
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              2500.0,
+              2500.0,
+              2500.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "en-cube-20-1",
+      "task": "Create cube side 20 meters named Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          2000
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              1000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "en-cube-20-10",
+      "task": "Create cube side 20 meters named Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          2000
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              10000.0,
+              10000.0,
+              10000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cylinder-0.5-1",
+      "task": "Создай цилиндр диаметром 0.5 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              25.0,
+              25.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cylinder-0.5-10",
+      "task": "Создай цилиндр диаметром 0.5 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cylinder-1-1",
+      "task": "Создай цилиндр диаметром 1 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              50.0,
+              50.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cylinder-1-10",
+      "task": "Создай цилиндр диаметром 1 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              500.0,
+              500.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cylinder-2-1",
+      "task": "Создай цилиндр диаметром 2 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              100.0,
+              100.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cylinder-2-10",
+      "task": "Создай цилиндр диаметром 2 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cylinder-5-1",
+      "task": "Создай цилиндр диаметром 5 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cylinder-5-10",
+      "task": "Создай цилиндр диаметром 5 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              2500.0,
+              2500.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cylinder-20-1",
+      "task": "Создай цилиндр диаметром 20 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cylinder-20-10",
+      "task": "Создай цилиндр диаметром 20 метров высотой 50 сантиметров имя Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          50
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cylinder",
+          "bounds": {
+            "extent": [
+              10000.0,
+              10000.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-sphere-0.5-1",
+      "task": "Создай сферу диаметром 0.5 метров имя Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50.0
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              25.0,
+              25.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-sphere-0.5-10",
+      "task": "Создай сферу диаметром 0.5 метров имя Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50.0
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              250.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-sphere-1-1",
+      "task": "Создай сферу диаметром 1 метров имя Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          100
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              50.0,
+              50.0,
+              50.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-sphere-1-10",
+      "task": "Создай сферу диаметром 1 метров имя Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          100
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              500.0,
+              500.0,
+              500.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-sphere-2-1",
+      "task": "Создай сферу диаметром 2 метров имя Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          200
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              100.0,
+              100.0,
+              100.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-sphere-2-10",
+      "task": "Создай сферу диаметром 2 метров имя Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          200
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              1000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-sphere-5-1",
+      "task": "Создай сферу диаметром 5 метров имя Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          500
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              250.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-sphere-5-10",
+      "task": "Создай сферу диаметром 5 метров имя Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          500
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              2500.0,
+              2500.0,
+              2500.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-sphere-20-1",
+      "task": "Создай сферу диаметром 20 метров имя Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          2000
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              1000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-sphere-20-10",
+      "task": "Создай сферу диаметром 20 метров имя Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          2000
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "sphere",
+          "bounds": {
+            "extent": [
+              10000.0,
+              10000.0,
+              10000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cube-0.5-1",
+      "task": "Создай куб стороной 0.5 метров имя Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50.0
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              25.0,
+              25.0,
+              25.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cube-0.5-10",
+      "task": "Создай куб стороной 0.5 метров имя Test",
+      "dimensions_cm": [
+        [
+          50.0,
+          50.0,
+          50.0
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              250.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cube-1-1",
+      "task": "Создай куб стороной 1 метров имя Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          100
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              50.0,
+              50.0,
+              50.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cube-1-10",
+      "task": "Создай куб стороной 1 метров имя Test",
+      "dimensions_cm": [
+        [
+          100,
+          100,
+          100
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              500.0,
+              500.0,
+              500.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cube-2-1",
+      "task": "Создай куб стороной 2 метров имя Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          200
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              100.0,
+              100.0,
+              100.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cube-2-10",
+      "task": "Создай куб стороной 2 метров имя Test",
+      "dimensions_cm": [
+        [
+          200,
+          200,
+          200
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              1000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cube-5-1",
+      "task": "Создай куб стороной 5 метров имя Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          500
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              250.0,
+              250.0,
+              250.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cube-5-10",
+      "task": "Создай куб стороной 5 метров имя Test",
+      "dimensions_cm": [
+        [
+          500,
+          500,
+          500
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              2500.0,
+              2500.0,
+              2500.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    },
+    {
+      "id": "ru-cube-20-1",
+      "task": "Создай куб стороной 20 метров имя Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          2000
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              1000.0,
+              1000.0,
+              1000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": true
+    },
+    {
+      "id": "ru-cube-20-10",
+      "task": "Создай куб стороной 20 метров имя Test",
+      "dimensions_cm": [
+        [
+          2000,
+          2000,
+          2000
+        ]
+      ],
+      "actors": [
+        {
+          "label": "Test",
+          "primitive": "cube",
+          "bounds": {
+            "extent": [
+              10000.0,
+              10000.0,
+              10000.0
+            ]
+          }
+        }
+      ],
+      "baseline_declared_success": true,
+      "expected_success": false
+    }
+  ]
+}

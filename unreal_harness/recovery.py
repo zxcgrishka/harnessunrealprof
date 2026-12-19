@@ -55,7 +55,8 @@ def effective_criteria(criteria, overrides):
 
 def restore_probes(criteria, events, task, claimed=None):
     restored = {}
-    for event in events:
+    boundary = max((i + 1 for i, e in enumerate(events) if e.get("kind") == "criteria_superseded"), default=0)
+    for event in events[boundary:]:
         if event.get("kind") == "probe_revision":
             restored = revise_probe(criteria, restored, event.get("criterion_id"), event.get("patch"), task)
     if claimed is not None and claimed != restored:

@@ -134,6 +134,9 @@ def build_verification(plan, executed):
             if name == 'level.create_primitive':
                 from .action_contract import PRIMITIVE_ASSETS
                 expected['static_mesh'] = PRIMITIVE_ASSETS[args['shape']]
+                for field in ('material', 'color', 'attach_to', 'metallic', 'roughness'):
+                    if field in args:
+                        expected[field] = args[field]
             if name == 'level.spawn_actor' and args.get('asset'):
                 if data.get('source_asset_class') == '/Script/Engine.StaticMesh':
                     expected['static_mesh'] = data.get('source_asset', args['asset'])
@@ -191,6 +194,12 @@ def evaluate_verification(result, checks):
                 if 'tags' in expected:
                     valid = valid and 'tags' in actor and (
                         {tag.casefold() for tag in actor['tags']} == {tag.casefold() for tag in expected['tags']})
+                for field in ('material', 'attach_to'):
+                    if field in expected:
+                        valid = valid and actor.get(field) == expected[field]
+                for field in ('color', 'metallic', 'roughness'):
+                    if field in expected:
+                        valid = valid and equivalent(actor.get(field), expected[field])
                 if 'static_mesh' in expected:
                     actual_mesh = actor.get('static_mesh')
                     valid = valid and isinstance(actual_mesh, str) and actual_mesh.split('.')[0] == expected['static_mesh'].split('.')[0]

@@ -215,3 +215,29 @@ def strategy_key(decision):
     if isinstance(value.get('approach'), str):
         value['approach'] = ' '.join(value['approach'].casefold().split())
     return signature(value)
+
+
+def completed_mutations(events):
+    """Keep confirmed writes, and saves only for the current revision."""
+    requests, writes, saves = {}, set(), set()
+    for event in events:
+        if event.get('kind') == 'unreal_request':
+            doc = event['document']
+            if not doc.get('dry_run'):
+                requests[doc.get('run_id')] = doc['commands']
+        elif event.get('kind') == 'unreal_response':
+            commands = requests.pop(event.get('request_id'), [])
+            outcomes = {c['id']: c for c in event['result'].get('commands', [])}
+            for cmd in commands:
+                reply = outcomes.get(cmd['id'], {})
+                if not is_mutating(cmd) or reply.get('skipped'):
+                    continue
+                if reply.get('success') is False and not reply.get('changed_objects'):
+                    continue
+                if cmd['action'] in {'project.save', 'asset.save'}:
+                    saves.add(command_key(cmd))
+                else:
+                    writes.add(command_key(cmd))
+                    saves.clear()
+    # A missing reply never authorizes replay.
+    return writes | saves | {command_key(c) for batch in requests.values() for c in batch if is_mutating(c)}

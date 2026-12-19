@@ -38,9 +38,10 @@ class VisualEvidenceTests(unittest.TestCase):
         self.assertEqual(visual_evidence(task, [])['status'], 'not_run')
         self.assertEqual(visual_evidence(task, self.events()[:1])['status'], 'unavailable')
 
-    def test_incidental_review_does_not_change_acceptance(self):
-        self.assertEqual(visual_evidence('Place a bridge', self.events('needs_adjustment')),
-                         {'required': False, 'status': 'not_run', 'reason': 'Visual review was not requested.'})
+    def test_negative_incidental_review_blocks_completion(self):
+        evidence = visual_evidence('Place a bridge', self.events('needs_adjustment'))
+        self.assertTrue(evidence['required'])
+        self.assertEqual(evidence['status'], 'failed')
 
     def test_latest_capture_and_mutation_invalidate_old_pass(self):
         task = 'Check the viewport'

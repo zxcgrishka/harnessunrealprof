@@ -5,6 +5,36 @@ from unreal_harness.scene_plan import scene_criteria
 
 
 class ScenePlanTests(unittest.TestCase):
+    def test_prefix_requires_a_matching_label_and_does_not_relax_exact_names(self):
+        from unreal_harness.fast_path import coverage_errors
+        check = {'command': {'action': 'level.inspect', 'arguments': {'query': 'Aurora_Reactor'}},
+                 'path': 'actors', 'operator': 'contains', 'value': {'label': 'Aurora_Reactor_Base'}}
+        self.assertEqual(coverage_errors('Присвой префикс Aurora_Reactor', [check]), [])
+        self.assertTrue(coverage_errors('Назови объект Aurora_Reactor', [check]))
+        check['value'] = {'label': 'Other'}
+        self.assertTrue(coverage_errors('Присвой префикс Aurora_Reactor', [check]))
+
+    def test_material_must_match_the_requested_actor(self):
+        path = '/Game/Aurora/M_Steel'
+        self.commands[0]['arguments']['material'] = path
+        checks = scene_criteria('Create Test_Actor', self.commands[:1])
+        actor = {'label': 'Test_Actor', 'primitive': 'cube', 'location': [0, 0, 100], 'scale': [1, 1, 1]}
+        other = dict(actor, label='Other', material=path + '.M_Steel')
+        reply = {'success': True, 'commands': [{'id': checks[0]['command']['id'], 'success': True,
+                                                'data': {'actors': [actor, other]}}]}
+        self.assertFalse(evaluate_criteria(checks, [reply])[0]['success'])
+        actor['material'] = other['material']
+        self.assertTrue(evaluate_criteria(checks, [reply])[0]['success'])
+
+    def test_named_material_excludes_generated_surface(self):
+        for key, value in [('color', [0, 0, 0, 1]), ('metallic', 0), ('roughness', 0.5)]:
+            args = self.commands[0]['arguments']
+            args['material'] = '/Game/Aurora/M_Steel'
+            args[key] = value
+            with self.assertRaisesRegex(ValueError, 'material cannot be combined'):
+                scene_criteria('Create Test_Actor', self.commands[:1])
+            del args[key]
+
     def setUp(self):
         self.commands = [
             {'id': 'create', 'action': 'level.create_primitive',
@@ -90,7 +120,10 @@ class ScenePlanTests(unittest.TestCase):
             {'id': 'w3', 'action': 'level.create_primitive', 'arguments': {'shape': 'cylinder', 'actor_label': 'Car_Wheel_RL', 'color': [0.08, 0.08, 0.08, 1], 'attach_to': 'Car_Chassis', 'transform': {'location': [-120, -95, 35], 'rotation': [0, 0, 90], 'scale': [0.7, 0.7, 0.25]}}},
             {'id': 'w4', 'action': 'level.create_primitive', 'arguments': {'shape': 'cylinder', 'actor_label': 'Car_Wheel_RR', 'color': [0.08, 0.08, 0.08, 1], 'attach_to': 'Car_Chassis', 'transform': {'location': [-120, 95, 35], 'rotation': [0, 0, 90], 'scale': [0.7, 0.7, 0.25]}}},
         ]
-        verdict = planner.review_bounded_plan('сделай машину', good_car, {})
+        from unittest.mock import patch
+        with patch.object(planner, '_structured', return_value={'verdict': 'matches', 'reason': 'reviewed'}) as review:
+            verdict = planner.review_bounded_plan('сделай машину', good_car, {})
+            review.assert_called_once()
         self.assertEqual(verdict['verdict'], 'matches')
         disconnected = list(good_car) + [
             {'id': 'float', 'action': 'level.create_primitive', 'arguments': {'shape': 'sphere', 'actor_label': 'Car_Floating_Orb', 'color': [1, 1, 0, 1], 'attach_to': 'Car_Chassis', 'transform': {'location': [0, 0, 500], 'scale': [0.5, 0.5, 0.5]}}},

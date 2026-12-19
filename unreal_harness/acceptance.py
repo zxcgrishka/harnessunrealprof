@@ -7,7 +7,8 @@ CRITERION_PATH_PATTERN = r"^(([A-Za-z_][A-Za-z0-9_]*|[0-9]+)(\.([A-Za-z_][A-Za-z
 
 CRITERION_SCHEMA = obj({"id": STR, "description": STR, "command": {"type": "object"},
                         "path": {"type": "string", "pattern": CRITERION_PATH_PATTERN, "maxLength": 200}, "operator": {"enum": ["equals", "contains", "exists", "present", "gte", "lte"]},
-                        "value": ANY}, ["id", "description", "command", "path", "operator"])
+                        "value": ANY,
+                        "compare_to": obj({"criterion_id": STR, "path": {"type": "string", "pattern": CRITERION_PATH_PATTERN, "maxLength": 200}}, ["criterion_id", "path"])}, ["id", "description", "command", "path", "operator"])
 PREPARATION_SCHEMA = obj({"status": {"enum": ["ready", "unsupported", "inspect", "clarify"]}, "goal": STR,
                           "reason": {"type": "string"}, "criteria": arr(CRITERION_SCHEMA, 0, 20),
                           "inspection": arr(obj({"id": STR, "action": STR, "arguments": {"type": "object"}},
@@ -29,14 +30,15 @@ def validate_preparation(preparation):
         raise ValueError("Inspection commands require status inspect")
 
 
-def validate_criteria(criteria, available):
+def validate_criteria(criteria, available, *, reference_ids=None, max_criteria=20):
     # Keep an actionable error for direct callers, before the generic schema check.
     for criterion in criteria if isinstance(criteria, list) else []:
         path = criterion.get("path") if isinstance(criterion, dict) else None
         if isinstance(path, str) and (len(path) > 200 or not re.fullmatch(CRITERION_PATH_PATTERN, path)):
             raise ValueError("Criterion path " + repr(path) + " supports only dot-separated fields/numeric indices, e.g. actors or actors.0.label; JSONPath filters and brackets are unsupported. For actor membership use path='actors', operator='contains', value={'label':'ExactLabel'}")
-    check(criteria, arr(CRITERION_SCHEMA, 1, 20), "criteria", allow_refs=False)
+    check(criteria, arr(CRITERION_SCHEMA, 1, max_criteria), "criteria", allow_refs=False)
     seen = set()
+    identifiers = reference_ids if reference_ids is not None else {c['id'] for c in criteria}
     for criterion in criteria:
         if criterion["id"] in seen:
             raise ValueError("Duplicate criterion ID")
@@ -50,15 +52,21 @@ def validate_criteria(criteria, available):
             steps = command["arguments"].get("steps", [])
             if steps and not any(step["kind"].startswith("assert_") for step in steps):
                 raise ValueError("Play acceptance with runtime steps requires at least one behavior assertion")
-        if criterion["operator"] not in {"exists", "present"} and "value" not in criterion:
+        relation = criterion.get('compare_to')
+        if relation:
+            if ('value' in criterion or relation['criterion_id'] not in identifiers
+                    or relation['criterion_id'] == criterion['id'] or criterion['operator'] in {'exists', 'present'}):
+                raise ValueError('Comparison needs another criterion ID, a value operator and no literal value')
+        if criterion["operator"] not in {"exists", "present"} and "value" not in criterion and not relation:
             raise ValueError("Criterion requires a comparison value")
-        if criterion["operator"] in {"gte", "lte"} and (type(criterion["value"]) not in (int, float)):
+        if criterion["operator"] in {"gte", "lte"} and not relation and (type(criterion["value"]) not in (int, float)):
             raise ValueError("Numeric comparison requires a number")
     return criteria
 
 
 def evaluate_criteria(criteria, responses):
     checks = []
+    indexed = {c['id']: (c, responses[i] if i < len(responses) else {}) for i, c in enumerate(criteria)}
     for index, criterion in enumerate(criteria):
         response = responses[index] if index < len(responses) else {}
         command = next((c for c in response.get("commands", []) if c.get("id") == criterion["command"]["id"]), {})
@@ -70,6 +78,18 @@ def evaluate_criteria(criteria, responses):
         except (KeyError, IndexError, TypeError, ValueError):
             found, actual = False, None
         operator, expected = criterion["operator"], criterion.get("value")
+        if criterion.get('compare_to'):
+            reference = criterion['compare_to']
+            other, reply = indexed.get(reference['criterion_id'], ({}, {}))
+            item = next((c for c in reply.get('commands', []) if c.get('id') == other.get('command', {}).get('id')), {})
+            valid = reply.get('success') is True and item.get('success') is True and not item.get('skipped')
+            expected = item.get('data')
+            try:
+                for part in reference['path'].split('.') if reference['path'] else []:
+                    expected = expected[int(part)] if isinstance(expected, list) else expected[part]
+            except (KeyError, IndexError, TypeError, ValueError):
+                valid, expected = False, None
+            found = found and valid
         passed = found
         if operator == "exists":
             passed = found and actual is not None
@@ -80,7 +100,7 @@ def evaluate_criteria(criteria, responses):
         elif operator == "contains":
             passed = found and isinstance(actual, list) and any(equivalent(item, expected) for item in actual)
         elif operator in {"gte", "lte"}:
-            passed = found and type(actual) in (int, float) and (actual >= expected if operator == "gte" else actual <= expected)
+            passed = found and type(actual) in (int, float) and type(expected) in (int, float) and (actual >= expected if operator == "gte" else actual <= expected)
         outcome = {"id": criterion["id"], "description": criterion["description"], "success": bool(passed),
                    "actual": actual, "expected": expected, "operator": operator}
         if criterion["command"]["action"] == "gameplay.verify_startup" and command.get("success") is False:

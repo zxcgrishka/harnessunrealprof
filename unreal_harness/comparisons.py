@@ -1,6 +1,7 @@
 """Result-type compatibility and lossless projection repair before criteria freeze."""
 import copy
-from .action_contract import ACTION_METADATA, check
+from . import action_contract
+from .action_contract import check
 
 
 def result_hints(schema, prefix='', depth=0):
@@ -15,8 +16,8 @@ def result_hints(schema, prefix='', depth=0):
     return hints
 
 
-def result_field(action, path):
-    schema = ACTION_METADATA.get(action, {}).get('result_schema', {})
+def result_field(action, path, result_schemas=None):
+    schema = (result_schemas or {}).get(action) or action_contract.ACTION_METADATA.get(action, {}).get('result_schema', {})
     parent, key = None, None
     for part in path.split('.') if path else []:
         parent, key = schema, part
@@ -53,7 +54,7 @@ def subset_schema(schema):
     return result
 
 
-def normalize_projections(preparation, record=None):
+def normalize_projections(preparation, record=None, result_schemas=None):
     for criterion in preparation.get('criteria', []) if isinstance(preparation, dict) and isinstance(preparation.get('criteria'), list) else []:
         if not isinstance(criterion, dict):
             continue
@@ -63,7 +64,7 @@ def normalize_projections(preparation, record=None):
             continue
         if criterion.get('operator') == 'contains':
             try:
-                schema, _, _ = result_field(command.get('action'), path)
+                schema, _, _ = result_field(command.get('action'), path, result_schemas)
                 candidates = []
                 def find_arrays(current, prefix, depth=0):
                     if depth > 2 or current.get('type') != 'object':
@@ -91,7 +92,7 @@ def normalize_projections(preparation, record=None):
         if criterion.get('operator') != 'equals' or not isinstance(criterion.get('value'), dict):
             continue
         try:
-            schema, parent, key = result_field(command.get('action'), path)
+            schema, parent, key = result_field(command.get('action'), path, result_schemas)
             if schema.get('type') in (None, 'object') or not parent or parent.get('type') != 'object' or key not in criterion['value']:
                 continue
             # Every expected constraint must remain; never drop class/name/value.
@@ -105,8 +106,12 @@ def normalize_projections(preparation, record=None):
                     'comparison_projection': {'from': path, 'to': corrected}, 'preserved_value': copy.deepcopy(criterion['value'])})
 
 
-def validate_comparison_type(criterion):
-    schema, _, _ = result_field(criterion['command']['action'], criterion['path'])
+def validate_comparison_type(criterion, result_schemas=None):
+    if criterion.get('compare_to'):
+        # The other read supplies the expected value at evaluation time.
+        result_field(criterion['command']['action'], criterion['path'], result_schemas)
+        return
+    schema, _, _ = result_field(criterion['command']['action'], criterion['path'], result_schemas)
     kind, operator = schema.get('type'), criterion['operator']
     if operator == 'contains':
         if kind is not None and kind != 'array':
@@ -133,7 +138,7 @@ def comparison_conflicts(criteria):
     import json
     seen, issues = {}, []
     for criterion in criteria:
-        if not isinstance(criterion, dict) or criterion.get('operator') != 'equals':
+        if not isinstance(criterion, dict) or criterion.get('operator') != 'equals' or criterion.get('compare_to'):
             continue
         command = criterion.get('command', {})
         if not isinstance(command, dict):

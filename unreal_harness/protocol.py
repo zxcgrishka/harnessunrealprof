@@ -6,7 +6,7 @@ import math
 
 from .action_contract import check, validate_document, is_mutating
 from .guidance import selection_requested
-from .acceptance import validate_criteria
+from .acceptance import validate_criteria, CRITERION_SCHEMA
 from .comparisons import validate_comparison_type, comparison_conflicts
 
 
@@ -89,12 +89,12 @@ def observed_actor_classes(observations):
     return actor_classes
 
 
-def criteria_errors(criteria, available, task, observations=(), known_classes=()):
+def criteria_errors(criteria, available, task, observations=(), known_classes=(), result_schemas=None):
     issues, seen = [], set()
     actor_classes = observed_actor_classes(observations) | set(known_classes)
     for criterion in criteria:
         try:
-            validate_criteria([criterion], available)
+            validate_criteria([criterion], available, reference_ids={c.get('id') for c in criteria if isinstance(c, dict) and isinstance(c.get('id'), str)})
             identifier = criterion["id"]
             if identifier in seen:
                 raise ValueError("Duplicate criterion ID")
@@ -104,13 +104,13 @@ def criteria_errors(criteria, available, task, observations=(), known_classes=()
                     raise ValueError("Actor array order does not bind a target. Use path='actors', operator='contains', value={'label':'ExactLabel', ...requested properties...} so identity and state match the SAME actor.")
                 if criterion['path'] == 'actors' and criterion['operator'] == 'contains' and isinstance(criterion.get('value'), dict):
                     value = criterion['value']
-                    if set(value) & {'location', 'rotation', 'scale', 'static_mesh', 'primitive', 'bounds', 'hidden', 'tags'} and not any(isinstance(value.get(k), str) and value[k] for k in ('label', 'name', 'path')):
+                    if set(value) & {'location', 'rotation', 'scale', 'static_mesh', 'primitive', 'material', 'materials', 'bounds', 'hidden', 'tags'} and not any(isinstance(value.get(k), str) and value[k] for k in ('label', 'name', 'path')):
                         raise ValueError('Actor state check requires label, name or path in the same contains predicate; a transform alone can match an unrelated actor.')
                 if criterion["command"]["arguments"].get("selected_only") and not selection_requested(task):
                     raise ValueError("selected_only=true narrows the task to editor selection without user request. Use false or omit selected_only for the whole level")
                 if criterion["operator"] == "contains" and isinstance(criterion.get("value"), dict) and set(criterion["value"]) == {"contains"}:
                     raise ValueError("contains compares ONE list item, not a nested contains expression. Use value={'label':'ExactLabel'} on path='actors'; use a separate criterion for every required actor")
-            validate_comparison_type(criterion)
+            validate_comparison_type(criterion, result_schemas)
             if criterion['command']['action'] == 'level.inspect' and actor_classes:
                 expected = criterion.get('value')
                 expected_class = expected.get('class') if isinstance(expected, dict) else expected if criterion['path'].endswith('.class') else None
@@ -128,20 +128,34 @@ def criteria_errors(criteria, available, task, observations=(), known_classes=()
     return issues[:8]
 
 
-def step_schema(command, memory=False):
+def step_schema(command, memory=False, team=False):
     variants = []
-    for status in ("act", "finish", "unsupported", "help", "clarify", *(("recall",) if memory else ())):
+    for status in ("act", "finish", "unsupported", "help", "clarify", "update_plan", *(("recall",) if memory else ()), *(("team",) if team else ())):
         properties = {"status": {"const": status}, "reason": {"type": "string"},
                       "commands": {"type": "array", "maxItems": 20 if status == "act" else 0,
                                    "items": command if status == "act" else {}}}
         required = ["status", "reason", "commands"]
         if status == "act":
             properties["commands"]["minItems"] = 1
+        elif status == "update_plan":
+            names = {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 100}
+            properties["milestones"] = {"type": "array", "minItems": 1, "maxItems": 20, "items": {
+                "type": "object", "additionalProperties": False, "required": ["title", "checks", "writes"],
+                "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 200},
+                               "checks": dict(names, minItems=1), "writes": names}}}
+            properties["reason"].update(minLength=1, maxLength=500)
+            properties["additional_criteria"] = {"type": "array", "items": CRITERION_SCHEMA, "minItems": 1, "maxItems": 5}
+            required.append("milestones")
         elif status == "clarify":
             properties["reason"].update(minLength=1, maxLength=500)
         elif status == "help":
             properties["help_query"] = {"type": "string", "minLength": 1, "maxLength": 200}
             required.append("help_query")
+        elif status == "team":
+            properties["operation"] = {"type": "string", "enum": ["spawn", "wait", "cancel", "message", "merge"]}
+            properties["worker_id"] = {"type": "string", "maxLength": 64}
+            properties["message"] = {"type": "string", "maxLength": 500}
+            required.extend(["operation", "worker_id", "message"])
         elif status == "recall":
             properties.update(copy.deepcopy(MEMORY_FIELDS))
             required.append("memory_query")
@@ -156,7 +170,7 @@ def adapt_step(step, *, phase, criteria, catalog, memory=False, record=None):
     status = step.get("status")
     if not isinstance(status, str):
         return step
-    if status in {"help", "finish", "unsupported", "recall", "clarify"} and step.get("commands") != []:
+    if status in {"help", "finish", "unsupported", "recall", "clarify", "team"} and step.get("commands") != []:
         payload = step.get("commands")
         quarantined = payload if isinstance(payload, list) else [payload] if payload is not None else []
         step["commands"] = []
@@ -186,6 +200,10 @@ def validate_step(step, schema, *, task, phase, available):
     if step.get("status") == "act" and step.get("commands") == []:
         raise ValueError("An action step must not be empty")
     check(step, variant, "step", allow_refs=False)
+    if step["status"] == "team" and phase != "action":
+        raise ValueError("Team operations require action phase")
+    if step["status"] == "update_plan" and phase != "action":
+        raise ValueError("Only revise milestones during the action phase after inspection")
     if step["status"] == "clarify" and not step["reason"].strip():
         raise ValueError("Clarification requires a question")
     if step["status"] == "help" and not step["help_query"].strip():

@@ -40,8 +40,8 @@ def infer_read_only(task):
     if explicitly_read_only(text):
         return True
     starts_read = re.match(r'^(read|inspect|show|list|verify|check|find|search|найди|найти|поищи|прочитай|прочитать|покажи|посмотри|осмотри|проверь|проверить)\b', text)
-    writes = re.search(r'\b(create|set|modify|change|add|save|delete|remove|fix|move|rename|rotate|replace|'
-                       r'созда\w*|сдела\w*|измен\w*|установ\w*|постав\w*|добав\w*|сохран\w*|исправ\w*|удал\w*|'
+    writes = re.search(r'\b(create|spawn|place|duplicate|compile|build|edit|attach|set|modify|change|add|save|delete|remove|fix|move|rename|rotate|replace|'
+                       r'размест\w*|дублир\w*|скомпилир\w*|постро\w*|созда\w*|сдела\w*|измен\w*|установ\w*|постав\w*|добав\w*|сохран\w*|исправ\w*|удал\w*|'
                        r'перемест\w*|переимен\w*|поверн\w*|замен\w*)\b', text)
     return bool(starts_read and not writes)
 

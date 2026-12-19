@@ -23,13 +23,14 @@ def requires_visual_review(task: str) -> bool:
 def visual_evidence(task: str, events: list) -> dict:
     """Summarize only reviews linked to the latest successful native capture.
 
-    Missing evidence never proves a visual match. Incidental reviews do not add
-    acceptance requirements to tasks which did not request visual verification.
+    Missing evidence never proves a visual match. A recorded negative verdict blocks completion until a later positive review.
     """
     required = requires_visual_review(task)
     result = {'required': required, 'status': 'not_run',
               'reason': 'Visual review has not run.' if required else 'Visual review was not requested.'}
-    if not required:
+    if not required and not any(e.get("kind") == "viewport_vlm_review" and
+                                (e.get("review") or {}).get("verdict") in {"needs_adjustment", "incomplete", "failed"}
+                                for e in events or [] if isinstance(e, dict)):
         return result
     capture = None
     for event in events or []:

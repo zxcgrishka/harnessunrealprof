@@ -226,6 +226,8 @@ def coverage_errors(task, criteria, observations=()):
     # Descriptions/goals are model claims, never evidence that a target is checked.
     # Query strings are substring filters; they do not assert exact actor identity.
     targets, actor_paths = [], set()
+    prefixes = re.findall(r"""(?i:\b(?:prefix|префикс(?:ом|а)?))\s*[:=]?\s*[`"'«]?([A-Za-z][A-Za-z0-9_]*)""", task)
+    checked_prefixes = set()
     for criterion in criteria if isinstance(criteria, list) else []:
         if not isinstance(criterion, dict):
             continue
@@ -233,12 +235,17 @@ def coverage_errors(task, criteria, observations=()):
         if not isinstance(probe, dict) or not isinstance(probe.get('arguments', {}), dict):
             continue
         args = probe.get('arguments', {})
+        if (probe.get('action') == 'level.inspect' and criterion.get('path') == 'actors'
+                and criterion.get('operator') == 'contains' and isinstance(criterion.get('value'), dict)):
+            label = criterion['value'].get('label')
+            if isinstance(label, str):
+                checked_prefixes.update(prefix for prefix in prefixes if label.startswith(prefix))
         target = {k: v for k, v in args.items() if k in {'path', 'object', 'asset', 'material', 'blueprint'}}
         if probe.get('action') == 'gameplay.verify_startup':
             target.update({k: args[k] for k in ('world', 'game_mode', 'pawn') if k in args})
             steps = args.get('steps')
             if isinstance(steps, list):
-                target['steps'] = [{key: step[key] for key in ('asset', 'tag', 'target', 'actor_path') if key in step}
+                target['steps'] = [{key: step[key] for key in ('asset', 'tag', 'target', 'actor_path', 'property') if key in step}
                                    for step in steps if isinstance(step, dict) and step.get('kind') != 'capture_property']
                 for step in steps:
                     if not isinstance(step, dict):
@@ -254,7 +261,8 @@ def coverage_errors(task, criteria, observations=()):
     actor_names = {name for path, actor in observed_play_actors(observations).items()
                    if path in actor_paths for name in play_actor_names(actor)} if actor_paths else set()
     missing = [item for item in explicit_requirements(task)
-               if item not in actor_names and not re.search(r'(?<!\w)' + re.escape(item) + r'(?!\w)', text)]
+               if item not in actor_names and item not in checked_prefixes
+               and not re.search(r'(?<!\w)' + re.escape(item) + r'(?!\w)', text)]
     if missing:
         return ['Missing checks for explicit requested targets: ' + ', '.join(missing)]
     if re.search(r'\b(two|два|две|2)\s+(objects?|actors?|объект\w*|актор\w*)', task, re.I) and len(criteria) < 2:

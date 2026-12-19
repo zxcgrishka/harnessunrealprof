@@ -30,6 +30,50 @@ def requests_save(task):
     return bool(re.search(_SAVE, _NEGATED_SAVE.sub('', task), re.I))
 
 
+def guard_writes(task, commands, history=()):
+    """Bind edits to inspected actor identities and enforce negative save intent."""
+    no_save = _NEGATED_SAVE.search(task)
+    for command in commands:
+        action = command['action']
+        args = command.get('arguments', {})
+        if no_save:
+            implicit = action in _SAVING_CREATES | {'blueprint.edit', 'material_instance.set_parameters'}
+            if (action in {'project.save', 'asset.save', 'object.call', 'backend.operation'} and is_mutating(command)
+                    or args.get('save', implicit) is not False):
+                raise ValueError('Task forbids persistence; omit save commands and explicitly set save=false')
+        if action not in {'level.set_actor_transform', 'level.set_actor_property'}:
+            continue
+        bound = False
+        field = 'label' if 'actor_label' in args else 'name'
+        value = args.get('actor_' + field)
+        for entry in reversed(history):
+            if entry.get('phase', '').endswith('preflight') or entry.get('document', {}).get('dry_run'):
+                continue
+            reply = entry.get('result') or {}
+            for item in reversed(reply.get('commands', [])):
+                if item.get('action') != 'level.inspect' or not item.get('success') or item.get('skipped'):
+                    continue
+                actors = (item.get('data') or {}).get('actors', [])
+                found = [a for a in actors if a.get(field) == value]
+                if not found:
+                    continue
+                if len(found) != 1 or not found[0].get('path'):
+                    raise ValueError('Actor identity is ambiguous; inspect the exact actor before editing')
+                if item['data'].get('truncated'):
+                    raise ValueError('Inspect the actor with an exact selector before editing')
+                path = found[0]['path']
+                bound = True
+                for key, expected in [('actor_path', path), ('expected_world', path.split(':')[0])]:
+                    if args.setdefault(key, expected) != expected:
+                        raise ValueError('Actor identity differs from level.inspect')
+                break
+            else:
+                continue
+            break
+        if not bound:
+            raise ValueError('Actor edit requires a prior level.inspect with actor path and world')
+
+
 def _package(path):
     if not isinstance(path, str) or not path.startswith('/Game/'):
         return None
@@ -82,17 +126,20 @@ def _state(task, history):
             package = _package(path)
             if package:
                 assets[package] = {'path': path, 'saved': action in _SAVING_CREATES
-                                   and data.get('saved') is not False}
+                                   and args.get('save', True) and data.get('saved') is not False}
             continue
-        if action in _CREATES and success and data.get('reused') and not data.get('updated'):
+        if action in _CREATES and success and (data.get('reused') or data.get('created') is False) and not data.get('updated'):
             continue  # Reusing an existing asset performs no new write.
         if action in {'asset.save', 'project.save'}:
             if not success:
                 continue
             if action == 'project.save':
-                if args.get('save_assets', True) and data.get('assets_saved') is True:
-                    for asset in assets.values():
-                        asset['saved'] = True
+                if args.get('save_assets') and data.get('assets_saved') is True:
+                    for path in data.get('asset_paths', []):
+                        if _package(path) in assets:
+                            assets[_package(path)]['saved'] = True
+                if args.get('save_level', not args.get('save_assets')) and data.get('level_saved') is True and '@level' in assets:
+                    assets['@level']['saved'] = True
             else:
                 # The native handler returns identities actually saved. Arguments
                 # alone cannot prove a particular requested package was saved.
@@ -102,21 +149,31 @@ def _state(task, history):
                     if _package(path) in assets:
                         assets[_package(path)]['saved'] = True
             continue
-        if not is_mutating(command):
+        if not is_mutating(command) or action in {"content.create_folder", "gameplay.verify_startup"}:
+            continue
+        if action.startswith('level.') or action == 'gameplay.set_mode':
+            if not data.get('reused') or data.get('updated'):
+                assets['@level'] = {'path': 'current level', 'saved': False}
+            generated = data.get('generated_material')
+            if 'color' in data and not _package(generated):
+                assets['@material'] = {'path': 'unidentified generated material', 'saved': False}
+            if _package(generated):
+                assets[_package(generated)] = {'path': generated, 'saved': data.get('material_saved') is True}
             continue
         targets = [args.get(key) for key in ('asset', 'object', 'blueprint', 'material', 'material_instance')]
         targets += [data.get(key) for key in ('asset_path', 'path', 'blueprint', 'material_instance')]
         targets += response.get('changed_objects', [])
         for target in targets:
             package = _package(target)
-            if package not in assets:
+            if not package or (package not in assets and not success and not response.get('changed_objects')):
                 continue
+            assets.setdefault(package, {'path': target, 'saved': False})
             # Failed commands can leave partial changes, but cannot prove a save.
             saved = success and (data.get('saved') is True or (
                 'saved' not in data and action in {'blueprint.edit', 'blueprint.compile'}
                 and args.get('save') is True))
             if success and action in {'material_instance.set_parameters', 'material.create'}:
-                saved = True  # Native handler always saves and checks its return.
+                saved = args.get('save', True) and data.get('saved') is not False
             assets[package]['saved'] = saved
     return assets
 
@@ -124,11 +181,11 @@ def _state(task, history):
 def persistence_probes(task, history):
     """Build acceptance criteria for an explicit RU/EN request to save creations."""
     return [
-        {'id': f'host_persistence_{index}', 'description': 'Created asset package exists on disk: ' + asset['path'],
+        {'id': f'host_persistence_{index}', 'description': 'Changed asset package exists on disk: ' + asset['path'],
          'command': {'id': f'host_persistence_probe_{index}', 'action': 'asset.inspect',
                      'arguments': {'asset': asset['path']}},
          'path': 'exists_on_disk', 'operator': 'equals', 'value': True}
-        for index, asset in enumerate(_state(task, history).values())
+        for index, (package, asset) in enumerate(_state(task, history).items()) if not package.startswith('@')
     ]
 
 

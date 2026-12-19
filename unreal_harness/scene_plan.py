@@ -167,6 +167,9 @@ def scene_criteria(task, commands, *, history=(), scene_kind=None):
             expected.update(location=[0, 0, 0], scale=[1, 1, 1])
             if action == 'level.create_primitive':
                 expected['primitive'] = args['shape']
+                if 'material' in args:
+                    path = args['material']
+                    expected['material'] = path if '.' in path else path + '.' + path.rsplit('/', 1)[-1]
                 if 'color' in args:
                     expected['color'] = [round(float(x), 4) for x in args['color']]
                 if 'attach_to' in args:

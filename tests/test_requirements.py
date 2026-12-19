@@ -85,7 +85,7 @@ class PersistenceRequirementsTests(unittest.TestCase):
                                      ({'assets_saved': True}, {}, {'success': False})):
             history = [execution('asset.create'), execution('project.save', args, data, **response)]
             self.assertTrue(persistence_errors(TASK, history))
-        history = [execution('asset.create'), execution('project.save', {}, {'assets_saved': True})]
+        history = [execution('asset.create'), execution('project.save', {'save_assets': True, 'asset_paths': [PATH]}, {'assets_saved': True, 'asset_paths': [PATH]})]
         self.assertEqual(persistence_errors(TASK, history), [])
 
     def test_multiple_assets_deduplicate_and_resolve_refs_in_order(self):
