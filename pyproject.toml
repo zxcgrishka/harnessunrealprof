@@ -20,6 +20,7 @@ classifiers = [
 unreal-harness = "unreal_harness.cli:main"
 
 [project.optional-dependencies]
+oauth = ["keyring>=24"]
 dev = ["build", "ruff"]
 
 [tool.setuptools]

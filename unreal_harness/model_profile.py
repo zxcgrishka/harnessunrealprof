@@ -6,10 +6,10 @@ DEFAULTS = {
     'timeout': 300.0, 'context_budget': 16384, 'server_context': None,
     'advertised_context': None, 'response_reserve': 2048,
     'max_mutations': 12, 'max_reads': 6, 'catalog_size': 6,
-    'max_corrections': 2, 'max_recoveries': 3,
+    'max_corrections': 2, 'max_recoveries': 3, 'max_inspection_rounds': 6,
     'response_format': 'auto', 'allow_text': False, 'fast_path': True,
     'debug_raw': False, 'runtime_id': 'unspecified',
-    'probe_schema': True,
+    'probe_schema': True, 'stream': False, 'api_style': 'chat', 'oauth_account': None, 'compact_threshold': None,
     'automatic_discovery': True,
     'server_kind': 'openai_compatible',
     'send_temperature': True, 'token_limit_parameter': 'max_tokens',
@@ -23,6 +23,15 @@ def profile(values=None):
     if not isinstance(values, dict) or set(values) - set(DEFAULTS):
         raise ValueError('Unknown model profile settings')
     result = dict(DEFAULTS, **values)
+    if result['api_style'] not in ('chat', 'responses'):
+        raise ValueError('api_style must be chat or responses')
+    threshold = result['compact_threshold']
+    if threshold is not None and (result['api_style'] != 'responses' or type(threshold) is not int
+                                  or type(result['context_budget']) is not int or not 1 <= threshold < result['context_budget']):
+        raise ValueError('compact_threshold requires Responses and a positive threshold below the context budget')
+    account = result['oauth_account']
+    if account is not None and (not isinstance(account, str) or not account.strip() or len(account) > 64):
+        raise ValueError('Invalid OAuth account alias')
     for key in ('name', 'runtime_id'):
         if not isinstance(result[key], str) or not result[key] or len(result[key]) > 512:
             raise ValueError(key + ' must be a non-empty string up to 512 characters')
@@ -35,6 +44,8 @@ def profile(values=None):
     for key in ('server_context', 'advertised_context'):
         if result[key] is not None and (type(result[key]) is not int or result[key] < 1):
             raise ValueError(key + ' must be a positive integer or null')
+    if type(result['max_inspection_rounds']) is not int or not 1 <= result['max_inspection_rounds'] <= 12:
+        raise ValueError('max_inspection_rounds must be between 1 and 12')
     for key in ('max_steps', 'max_commands'):
         lower, upper = (2, 30) if key == 'max_steps' else (1, 200)
         if type(result[key]) is not int or not lower <= result[key] <= upper:
@@ -42,7 +53,7 @@ def profile(values=None):
     for key in ('temperature', 'timeout', 'task_timeout', 'unreal_timeout'):
         if type(result[key]) not in (int, float) or not math.isfinite(result[key]) or result[key] < 0 or (key != 'temperature' and result[key] == 0):
             raise ValueError(key + ' must be finite and positive (temperature may be zero)')
-    for key in ('allow_text', 'fast_path', 'debug_raw', 'probe_schema', 'automatic_discovery', 'send_temperature'):
+    for key in ('allow_text', 'fast_path', 'debug_raw', 'probe_schema', 'automatic_discovery', 'send_temperature', 'stream'):
         if type(result[key]) is not bool:
             raise ValueError(key + ' must be boolean')
     if result['response_format'] not in {'auto', 'json_schema', 'json_object', 'text'}:

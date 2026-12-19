@@ -1,4 +1,6 @@
 """Fail-closed response envelope handling, independent of transport and planner."""
+import json
+
 from .protocol import parse_content
 
 
@@ -42,3 +44,67 @@ def final_object(body):
         return parse_content(content)
     except (ValueError, TypeError) as exc:
         raise ResponseError('Invalid final JSON: ' + str(exc), 'json_parse') from exc
+
+
+class ChatStream:
+    """Assemble a single Chat Completions SSE response. Never dispatch deltas."""
+
+    def __init__(self):
+        self.buffer = bytearray()
+        self.content = []
+        self.finish = self.identity = self.usage = None
+        self.done = False
+
+    def feed(self, chunk):
+        if self.done:
+            raise ResponseError('Unexpected data after stream completion')
+        self.buffer.extend(chunk)
+        while b'\n' in self.buffer:
+            line, _, rest = self.buffer.partition(b'\n')
+            self.buffer = rest
+            line = line.strip()
+            if not line or line.startswith(b':'):
+                continue
+            if not line.startswith(b'data:'):
+                raise ResponseError('Unsupported stream event')
+            payload = line[5:].strip()
+            if payload == b'[DONE]':
+                if self.buffer.strip():
+                    raise ResponseError('Unexpected data after stream completion')
+                self.done = True
+                return True
+            event = json.loads(payload)
+            if not isinstance(event, dict) or event.get('error'):
+                raise ResponseError('Provider stream failed')
+            if event.get('id'):
+                if self.identity and self.identity != event['id']:
+                    raise ResponseError('Stream identity changed')
+                self.identity = event['id']
+            choices = event.get('choices')
+            if isinstance(event.get('usage'), dict):
+                self.usage = event['usage']
+                if choices == []:
+                    continue
+            if (not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict)
+                    or choices[0].get('index', 0) != 0 or self.finish is not None):
+                raise ResponseError('Ambiguous stream choice')
+            choice = choices[0]
+            delta = choice.get('delta')
+            if not isinstance(delta, dict) or any(delta.get(k) for k in ('tool_calls', 'function_call', 'refusal')):
+                raise ResponseError('Unsupported or refused stream delta')
+            if delta.get('content') is not None:
+                if not isinstance(delta['content'], str):
+                    raise ResponseError('Expected streamed text')
+                self.content.append(delta['content'])
+            self.finish = choice.get('finish_reason')
+        return False
+
+    def result(self):
+        if not self.done or self.finish not in ('stop', 'length', 'content_filter', 'refusal'):
+            raise ResponseError('Incomplete or unsupported stream; no commands accepted')
+        result = {'choices': [{'finish_reason': self.finish, 'message': {'content': ''.join(self.content)}}]}
+        if self.usage is not None:
+            result['usage'] = self.usage
+        if self.identity:
+            result['id'] = self.identity
+        return result

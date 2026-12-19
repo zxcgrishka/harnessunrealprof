@@ -1,11 +1,53 @@
 import json
+import copy
 import unittest
 from io import BytesIO
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from unreal_harness.action_contract import describe_contract
-from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError
+from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError, compact_observations, recent_observations
+
+
+class LandscapeObservationTests(unittest.TestCase):
+    def terrain(self):
+        return [{'name': 'LandscapeStreamingProxy_' + str(index),
+                 'class': '/Script/Landscape.LandscapeStreamingProxy',
+                 'path': '/Temp/World.World:PersistentLevel.LandscapeStreamingProxy_' + str(index),
+                 'location': [index * 100, 0, 10], 'scale': [100, 100, 100],
+                 'bounds': {'origin': [index * 100, 0, 10], 'extent': [50, 50, 20]}}
+                for index in range(64)]
+
+    def test_large_landscape_page_retains_overall_bounds_and_exact_sample_coordinates(self):
+        history = [{'phase': 'research', 'document': {'commands': [
+            {'id': 'terrain', 'action': 'level.inspect', 'arguments': {'class': '/Script/Landscape.LandscapeStreamingProxy'}}]},
+            'result': {'commands': [{'id': 'terrain', 'success': True, 'data': {'total': 64, 'actors': self.terrain()}}]}}]
+        original = copy.deepcopy(history)
+        snapshots = recent_observations(history)
+        actors = snapshots[0]['result']['data']['actors']
+        overview = actors[-1]['landscape_overview']
+        self.assertEqual(overview['count'], 64)
+        self.assertEqual(overview['bounds_count'], 64)
+        self.assertEqual(overview['world_bounds'], {'min': [-50, -50, -10], 'max': [6350, 50, 30]})
+        self.assertIn('not surface heights', overview['notice'])
+        self.assertEqual(actors[0], original[0]['result']['commands'][0]['data']['actors'][0])
+        self.assertEqual(history, original)
+        smaller = recent_observations(snapshots, limit=1)[0]['result']['data']['actors']
+        self.assertEqual(smaller[-1]['landscape_overview'], overview)
+        self.assertEqual(smaller[-1]['omitted_items'], 63)
+        self.assertEqual(recent_observations(snapshots), snapshots)
+
+    def test_focused_landscape_query_keeps_full_record(self):
+        data = {'actors': [dict(self.terrain()[0], custom_properties={'visible': True})]}
+        self.assertEqual(compact_observations(data, limit=1), data)
+
+    def test_partial_terrain_bounds_are_not_presented_as_complete(self):
+        records = self.terrain()
+        records[-1]['bounds'] = {'origin': [0, 0, 0], 'extent': [-1, 1, 1]}
+        result = compact_observations({'actors': records}, limit=1)
+        overview = result['actors'][-1]['landscape_overview']
+        self.assertEqual((overview['count'], overview['bounds_count']), (64, 63))
+        self.assertEqual(overview['world_bounds']['max'], [6250, 50, 30])
 
 
 class ProviderContractTests(unittest.TestCase):

@@ -17,6 +17,50 @@ def response(step):
 
 
 class ModelCompatibilityTests(unittest.TestCase):
+    def test_coordinate_handoff_is_a_host_responsibility_in_criteria(self):
+        planner = OpenAICompatiblePlanner(model='test', profile={'probe_schema': False})
+        catalog = describe_contract(['level.inspect', 'level.create_primitive'])
+        decision = {'status': 'ready', 'goal': 'platform', 'criteria': [{
+            'id': 'base', 'description': 'Verify center', 'command': {
+                'id': 'read', 'action': 'level.inspect', 'arguments': {'actor_label': 'Base'}},
+            'path': 'actors', 'operator': 'contains', 'value': {'label': 'Base', 'location': [-4000, 0, 25]}}]}
+        with patch.object(planner, '_request', return_value=response(decision)) as request:
+            planner.prepare_task('Создай платформу и запомни координаты центра для дальнейшего строительства.',
+                                 {'action_catalog': catalog, 'history': []})
+        self.assertIn('Remembering coordinates', request.call_args.args[0]['messages'][0]['content'])
+
+    def test_material_criteria_use_the_same_catalog_as_the_model(self):
+        from unreal_harness import action_contract
+        catalog = describe_contract(['level.inspect', 'level.create_primitive', 'level.raycast'])
+        planner = OpenAICompatiblePlanner(model='test', profile={'probe_schema': False, 'max_corrections': 0})
+        stale = copy.deepcopy(action_contract.ACTION_METADATA['level.inspect'])
+        fields = stale['result_schema']['properties']['actors']['items']['properties']
+        del fields['material'], fields['materials']
+        path = '/Game/Aurora/M_Steel.M_Steel'
+        for key, value in [('material', path), ('materials', [path])]:
+            decision = {'status': 'ready', 'goal': 'platform', 'criteria': [{
+                'id': 'base', 'description': 'Verify platform', 'command': {
+                    'id': 'read', 'action': 'level.inspect', 'arguments': {'query': 'Aurora_Reactor'}},
+                'path': 'actors', 'operator': 'contains', 'value': {'label': 'Aurora_Reactor_Base', key: value}}]}
+            with patch.dict(action_contract.ACTION_METADATA, {'level.inspect': stale}), patch.object(
+                    planner, '_request', return_value=response(decision)) as request:
+                output = planner.prepare_task('Присвой объектам префикс Aurora_Reactor и материал M_Steel',
+                                              {'action_catalog': catalog, 'history': []})
+                self.assertEqual(output, decision)
+                sent = json.loads(request.call_args.args[0]['messages'][1]['content'])
+                self.assertIn('level.raycast', sent['inspection_tools'])
+
+    def test_recovery_repair_asks_for_complete_strategy(self):
+        planner = OpenAICompatiblePlanner(model='test', profile={'probe_schema': False})
+        fixed = {'strategy': 'replan', 'reason': 'Inspect the material slot', 'approach': 'Use level.inspect'}
+        with patch.object(planner, '_request', side_effect=[response({'status': 'replan'}), response(fixed)]) as request:
+            result = planner.recover_step('Inspect level', {'action_catalog': describe_contract(['level.inspect'])},
+                                          {'category': 'schema_validation'})
+        self.assertEqual(result, fixed)
+        repair = request.call_args.args[0]['messages'][-1]['content']
+        self.assertIn('strategy, reason', repair)
+        self.assertNotIn('act needs', repair)
+
     def setUp(self):
         OpenAICompatiblePlanner.CAPABILITY_CACHE.clear()
         OpenAICompatiblePlanner.FORMAT_REJECTION_CACHE.clear()
