@@ -7,12 +7,52 @@ from dataclasses import dataclass
 
 from .observability import estimate_tokens
 
-PINNED = frozenset({'requested_evidence', 'active_plan', 'compaction', 'task', 'criteria', 'critical_state', 'confirmed_changes', 'completed_changes',
+PINNED = frozenset({'requested_evidence', 'decision_feedback', 'active_plan', 'compaction', 'task', 'criteria', 'critical_state', 'confirmed_changes', 'completed_changes',
                     'pending_proposal', 'project_conventions', 'capability_resolution', 'stage', 'phase'})
 PRIORITIES = {'catalog': 90, 'available_mutations': 90, 'inspection_tools': 90,
               'observations': 75, 'history': 75, 'previous_task': 70, 'recovery': 90,
               'context_extensions': 65, 'memory': 45, 'working_summary': 45,
               'workflow_skills': 50, 'tool_directory': 20, 'examples': 10}
+
+
+def deduplicate_context(context):
+    """Keep exact repeated evidence once, with addresses in this same message.
+
+    References describe presentation only. They are never command arguments or
+    archive lookups, and preserve the surrounding provenance and freshness.
+    """
+    excluded = {'catalog', 'inspection_tools', 'tool_help', 'context_extensions'}
+    preferred = ('task', 'criteria', 'active_plan', 'confirmed_changes', 'requested_evidence', 'history', 'observations')
+    order = [key for key in preferred if key in context]
+    order.extend(key for key in context if key not in order)
+    seen = {}
+
+    def project(value, path, root=False):
+        if not isinstance(value, (dict, list, str)):
+            return value
+        if isinstance(value, dict) and 'context_reference' in value:
+            return copy.deepcopy(value)
+        encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        eligible = len(encoded) >= 256
+        digest = hashlib.sha256(encoded.encode()).digest() if eligible else None
+        previous = seen.get(digest) if eligible else None
+        if previous is not None and not root and not path.startswith('/criteria/'):
+            return {'context_reference': previous,
+                    'notice': 'Exact duplicate. Read the value at this JSON Pointer in the current context.'}
+        if eligible and previous is None:
+            seen[digest] = path
+        if isinstance(value, dict):
+            return {key: project(item, path + '/' + str(key).replace('~', '~0').replace('/', '~1'))
+                    for key, item in value.items()}
+        if isinstance(value, list):
+            return [project(item, path + '/' + str(index)) for index, item in enumerate(value)]
+        return value
+
+    result = {}
+    for key in order:
+        result[key] = (copy.deepcopy(context[key]) if key in excluded else
+                       project(context[key], '/' + key.replace('~', '~0').replace('/', '~1'), root=key in preferred))
+    return result
 
 
 def context_limits(profile):
@@ -96,20 +136,31 @@ class ContextManager:
             return estimate_tokens({'messages': messages, 'response_format': request.get('response_format')})
 
         before = tokens()
+        # Try lossless sharing before dropping evidence. If further reduction
+        # is needed, work from the original tree and rebuild references last.
+        shared_fits = False
         if before + reserve > window and not disable_compaction:
             if before_compaction:
                 before_compaction({'estimated_input_tokens': before, 'window': window, 'reserve': reserve})
+            context = deduplicate_context(context)
+            shared_fits = tokens() + reserve <= window
+            if not shared_fits:
+                context = original
+        if before + reserve > window and not disable_compaction and not shared_fits:
             for key in ('history', 'observations'):
                 if key in context:
                     context[key] = self.project_observations(context[key], task=context.get('task', ''), criteria=context.get('criteria', []))
             if context.get('previous_task'):
                 context['previous_task'] = self.summarize_previous(context['previous_task'])
-            if context.get('stage') == 'criteria' and isinstance(context.get('catalog'), list):
+            if context.get('stage') in {'criteria', 'playable_criteria'} and isinstance(context.get('catalog'), list):
                 schema = (request.get('response_format') or {}).get('json_schema', {}).get('schema', {})
-                variants = schema.get('$defs', {}).get('probe_command', {}).get('oneOf', [])
+                command = schema.get('$defs', {}).get('probe_command', {})
+                variants = command.get('anyOf', command.get('oneOf', []))
                 typed_probes = {name for variant in variants
                                 if 'arguments' in variant.get('properties', {})
                                 for name in variant['properties'].get('action', {}).get('enum', [])}
+                if any('play' in branch.get('properties', {}) for branch in schema.get('anyOf', [])):
+                    typed_probes.add('gameplay.verify_startup')
                 for probe in context['catalog']:
                     if not isinstance(probe, dict):
                         continue
@@ -137,6 +188,21 @@ class ContextManager:
                         for name, spec in probe['arguments'].items():
                             if isinstance(spec, dict) and set(spec) == {'type'}:
                                 probe['arguments'][name] = spec['type']
+                if tokens() + reserve > window:
+                    # Preserve every path and its type without repeating type labels.
+                    for probe in context['catalog']:
+                        fields = probe.get('result_fields') if isinstance(probe, dict) else None
+                        if not isinstance(fields, dict) or not all(isinstance(t, str) for t in fields.values()):
+                            continue
+                        grouped = {}
+                        for path, kind in fields.items():
+                            grouped.setdefault(kind, []).append(path)
+                        if any(len(path.split()) != 1 or path.strip() != path for path in fields):
+                            continue
+                        grouped = {kind: ' '.join(paths) for kind, paths in grouped.items()}
+                        if estimate_tokens(grouped) < estimate_tokens(fields):
+                            probe['result_paths_by_type'] = grouped
+                            del probe['result_fields']
             # Explicit policy protects task, fixed criteria, command schemas and identity.
             for key in sorted(context, key=self._priority):
                 if tokens() + reserve <= window:
@@ -171,6 +237,8 @@ class ContextManager:
                          'notice': 'Evidence omitted for budget. Full observations remain in the archive; omission is not absence.'}]
                 if removed:
                     omitted.append(key + '.evidence')
+        if not disable_compaction and context and not shared_fits:
+            context = deduplicate_context(context)
         estimated = tokens()
         sections = []
         for key, value in context.items():
