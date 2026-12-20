@@ -55,6 +55,7 @@ class InteractiveTests(unittest.TestCase):
                 self.assertEqual(main(['start', '--no-editor']), 0)
             refresh.assert_called_once()
             self.assertEqual(dispatch.call_args.args[0][:2], ['resume', 'a' * 32])
+            self.assertTrue(dispatch.call_args.kwargs['auto_save'])
 
     def test_first_setup_saves_and_discovers_model_without_starting_services(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -105,7 +106,9 @@ class InteractiveTests(unittest.TestCase):
             values = calls[0]
             configured = json.loads(values[values.index('--model-profile') + 1])
             self.assertEqual(configured['max_mutations'], 1)
-            self.assertEqual(values[values.index('--max-steps') + 1], '12')
+            self.assertEqual(configured['max_steps'], 12)
+            self.assertEqual(configured['progress_step_cap'], 30)
+            self.assertNotIn('--max-steps', values)
 
     def test_cloud_context_and_inspection_profile_persist_and_reach_cli(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -126,6 +129,13 @@ class InteractiveTests(unittest.TestCase):
                 self.assertEqual(main(['ask', 'inspect level', '--project', str(root), '--model', 'cloud-model', '--json', '--model-profile', json.dumps(sent)]), 0)
             self.assertEqual(agent.call_args.kwargs['max_inspection_rounds'], 9)
             self.assertEqual(planner.call_args.kwargs['profile']['context_budget'], 32768)
+            self.assertEqual(agent.call_args.kwargs['max_steps'], 16)
+            self.assertEqual(planner.call_args.kwargs['profile']['progress_step_cap'], 30)
+            with patch('unreal_harness.cli.inspect_project', return_value=(root, [])), patch('unreal_harness.cli.OpenAICompatiblePlanner') as planner, patch('unreal_harness.cli.TaskAgent') as agent, redirect_stdout(io.StringIO()):
+                agent.return_value.run.return_value = {'success': True}
+                self.assertEqual(main(['ask', 'inspect level', '--project', str(root), '--model', 'cloud-model',
+                                       '--json', '--max-steps=4']), 0)
+            self.assertEqual(planner.call_args.kwargs['profile']['progress_step_cap'], 4)
 
     def test_inspection_profile_rejects_invalid_budgets(self):
         self.assertEqual(profile()['max_inspection_rounds'], 6)

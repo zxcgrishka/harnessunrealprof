@@ -6,7 +6,8 @@ from .control import signature
 
 def publish(criteria, actions, previous=None, *, reason, milestones=None):
     ids = [c['id'] for c in criteria]
-    if milestones is None:
+    automatic = milestones is None
+    if automatic:
         milestones = [{'title': 'Verify requested outcome', 'checks': ids, 'writes': sorted(actions)}]
     if not isinstance(milestones, list) or not 1 <= len(milestones) <= 20:
         raise ValueError('Plan requires 1–20 milestones')
@@ -23,7 +24,19 @@ def publish(criteria, actions, previous=None, *, reason, milestones=None):
     if seen != set(ids):
         raise ValueError('Milestones must cover all fixed criteria exactly once')
     return {'revision': (previous or {}).get('revision', 0) + 1, 'reason': reason,
-            'criteria_hash': signature(criteria), 'items': items}
+            'criteria_hash': signature(criteria), 'items': items, 'automatic': automatic}
+
+
+def refresh_default(plan, actions):
+    """Only host-generated, unconstrained milestones follow live tool changes."""
+    items = plan.get('items', [])
+    if len(items) != 1:
+        return False
+    automatic = plan.get('automatic')
+    if automatic is None:
+        automatic = (plan.get('reason') in {'Fixed acceptance criteria', 'User clarification'}
+                     and items[0].get('title') == 'Verify requested outcome')
+    return automatic and set(items[0]['writes']) != set(actions)
 
 
 def allow_batch(plan, commands):

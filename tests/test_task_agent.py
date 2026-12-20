@@ -78,6 +78,40 @@ class World:
 
 
 class TaskAgentTests(unittest.TestCase):
+    def test_runtime_change_restarts_discovery_without_erasing_audit(self):
+        from unreal_harness.action_contract import CONTRACT_FINGERPRINT
+        from unreal_harness.task_store import load_task
+        class VersionedWorld(World):
+            def submit(self, document, **kwargs):
+                result = super().submit(document, **kwargs)
+                for row in result['commands']:
+                    if row['action'] == 'system.capabilities':
+                        row['data']['contract_fingerprint'] = self.fingerprint
+                return result
+        class Stop(Planner):
+            def prepare_task(self, task, context):
+                self.preparation_context = context
+                return {'status': 'unsupported', 'goal': task, 'criteria': [], 'reason': 'test'}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            world = VersionedWorld(root)
+            world.fingerprint = 'old'
+            with patch('unreal_harness.compatibility.CONTRACT_FINGERPRINT', 'old'):
+                first = TaskAgent(world, Stop([RESEARCH])).run('Create a folder')
+            world.fingerprint = CONTRACT_FINGERPRINT
+            self.assertEqual(first['phase'], 'unsupported')
+            second = Stop([RESEARCH])
+            result = TaskAgent(world, second).resume(first['task_id'])
+            self.assertEqual(result['phase'], 'unsupported')
+            self.assertEqual(len(second.preparation_context['history']), 1)
+            self.assertEqual(len(load_task(root, result['task_id'])['history']), 2)
+            third = Stop([RESEARCH])
+            retry = TaskAgent(world, third).resume(result['task_id'])
+            self.assertEqual(retry['phase'], 'unsupported')
+            self.assertEqual(len(third.preparation_context['history']), 2)
+            self.assertEqual(len(load_task(root, retry['task_id'])['history']), 3)
+            self.assertFalse(TaskAgent._only_discovery([{'phase': 'research', 'document': CREATE}]))
+
     def test_third_inspection_and_repeated_probe_recover_before_editing(self):
         class ResearchPlanner(Planner):
             probes = iter(["A", "B", "B", "C"])
@@ -277,6 +311,17 @@ class TaskAgentTests(unittest.TestCase):
                 result = TaskAgent(World(), Planner([RESEARCH, CREATE, FINISH]), **limits).run("create")
                 self.assertFalse(result["success"])
                 self.assertIn("budget", result["error"])
+
+    def test_reserved_commands_verify_existing_changes_before_budget_stop(self):
+        world = World()
+        next_write = act('content.create_folder', {'path': '/Game/Other'})
+        result = TaskAgent(world, Planner([RESEARCH, CREATE, next_write]), max_commands=6).run('create')
+        self.assertFalse(result['success'])
+        self.assertEqual(result['phase'], 'budget')
+        self.assertEqual(result['commands_submitted'], 6)
+        self.assertTrue(result['acceptance'][0]['success'])
+        self.assertNotIn('/Game/Other', world.folders)
+        self.assertIn('reserved for verification', result['error'])
 
     def test_task_trace_survives_failure_and_contains_original_request(self):
         with tempfile.TemporaryDirectory() as directory:

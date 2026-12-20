@@ -5,6 +5,40 @@ import re
 from .task_store import list_tasks, load_task
 
 
+def continuation_target(project, session, text):
+    """Resolve a standalone continuation only within the selected session."""
+    def is_continuation(value):
+        return ' '.join(value.casefold().split()).rstrip('.!…') in {
+            'дальше', 'продолжи', 'продолжай', 'продолжи работу', 'продолжай работу',
+            'continue', 'resume', 'keep going'}
+
+    if not session or not is_continuation(text):
+        return None
+    seen = set()
+    while session and session not in seen:
+        seen.add(session)
+        state = load_task(project, session)
+        report = state['report']
+        if state['status'] != 'stopped' or report.get('success'):
+            return None
+        if report.get('phase') == 'clarification':
+            raise ValueError(f"Нужен ответ на уточнение. /answer {session} {report.get('question', '')}")
+        if report.get('outcome') == 'declined':
+            raise ValueError(f"Предложение отклонено. Для повторного рассмотрения введите /resume {session}")
+        if not is_continuation(state['task']):
+            return session
+        # Legacy clients planned the continuation itself as a new task. Only
+        # bypass a failed, inspection-only wrapper with a known parent.
+        from .action_contract import is_mutating
+        if (report.get('phase') != 'unsupported' or state.get('criteria')
+                or report.get('changed_objects') or report.get('partial_changes')
+                or any(is_mutating(c) for e in state['events'] if e.get('kind') == 'unreal_request'
+                       for c in e['document']['commands'])):
+            return session
+        session = state.get('parent_task_id')
+    return None
+
+
 def _text(value, limit=240):
     value = re.sub(r"[\x00-\x1f\x7f]", " ", str(value))
     value = " ".join(value.split())
@@ -77,6 +111,14 @@ def format_tasks(tasks, *, active=None):
     return "\n".join(lines)
 
 
+def format_prompt_plan(plan):
+    labels = {"active": "в работе", "planned": "ожидает", "verified": "проверено"}
+    lines = ["План задач"]
+    for index, item in enumerate(plan["items"], 1):
+        lines.append(f"{index}. {_text(item['title'], 1200)} · {labels[item['status']]}")
+    return "\n".join(lines)
+
+
 def format_task(state):
     report = state["report"]
     status = state.get("status", "unfinished")
@@ -85,6 +127,8 @@ def format_task(state):
     lines = ["Задача " + state["task_id"], _text(state["task"], 1200),
              "Статус: {} | этап: {} | результат: {}".format(
                  status, _text(report.get("phase") or "—"), _text(report.get("outcome") or "—"))]
+    if state.get("prompt_plan"):
+        lines.append(format_prompt_plan(state["prompt_plan"]))
     plan = state.get("active_plan")
     if plan:
         lines.append(f"План · версия {plan['revision']} · {_text(plan['reason'])}")
@@ -122,6 +166,13 @@ def format_task(state):
     if len(progress) > 20:
         lines.append("  Показаны последние 20 из {} шагов.".format(len(progress)))
     checks = report.get("latest_acceptance")
+    stale = report.get("acceptance_stale")
+    if stale is None:
+        from .requirements import acceptance_snapshot
+        _, stale = acceptance_snapshot(state.get("history", []))
+    if stale:
+        lines.append("Предыдущие проверки устарели после изменений. Нужна повторная проверка.")
+        checks = []
     if checks is None:
         checks = next((h.get("checks", []) for h in reversed(state.get("history", []))
                        if h.get("phase") == "acceptance"), [])
@@ -136,7 +187,7 @@ def format_task(state):
         lines.append("  {}: {}{}".format(_text(identifier), result, " — " + _text(detail) if detail else ""))
     if not identifiers:
         lines.append("  Проверки ещё не записаны.")
-    if report.get("remaining_checks"):
+    if report.get("remaining_checks") and not stale:
         lines.append("Требуют подтверждения: " + _text(", ".join(map(str, report["remaining_checks"])), 1200))
     changed = report.get("changed_objects", [])
     lines.append("Изменения: " + ("" if changed else "не записаны"))
@@ -166,7 +217,12 @@ def interactive_result(report):
     else:
         title = "Задача остановлена · " + str(report.get("phase", "unknown"))
     lines = [title]
-    if report.get("error"):
+    failed = [check for check in (report.get("readiness") or {}).get("checks", [])
+              if check.get("status") == "fail" or check.get("name") == "pending"]
+    if report.get("phase") == "readiness" and failed:
+        for check in failed:
+            lines.append(_text("{} · {}".format(check.get("name"), check.get("message")), 1200))
+    elif report.get("error"):
         lines.append(_text(report["error"], 1200))
     for path in report.get("changed_objects", []):
         lines.append("  Изменён объект · " + _text(path, 500))
@@ -196,6 +252,9 @@ def interactive_result(report):
             else:
                 lines.append(text if len(text) <= 3000 else text[:3000] + "… (полный ответ в журнале)")
     checks = report.get("acceptance") or report.get("latest_acceptance") or []
+    if report.get("acceptance_stale"):
+        lines.append("Предыдущие проверки устарели после изменений. Нужна повторная проверка.")
+        checks = []
     if checks:
         lines.append("Проверки · {} из {}".format(sum(bool(c.get("success")) for c in checks), len(checks)))
         for check in checks:

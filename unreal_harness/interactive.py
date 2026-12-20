@@ -37,7 +37,7 @@ def _reload_if_changed():
         return
     import importlib
     importlib.invalidate_caches()
-    order = ("build_info", "model_profile", "action_contract", "compatibility", "observability", "comparisons", "policy",
+    order = ("build_info", "model_profile", "action_contract", "compatibility", "observability", "comparisons", "acceptance", "graph_context", "policy",
              "skills", "hooks", "context", "dimensions",
              "fast_path", "scene_plan", "blueprint_plan", "control", "guidance", "protocol",
              "recovery", "providers", "task_agent", "cli")
@@ -238,7 +238,7 @@ def install_runtime(settings):
     project = project_file(settings["project"])
     if editor_running(project):
         raise ValueError("Перед установкой закройте Unreal, затем выполните /install.")
-    with commandlet_session(Path(project).parent):
+    with commandlet_session(Path(project).parent, recover_read_only=True):
         _install_files(settings, project, installer, root)
         ensure_native(settings, settings.get("editor") or default_editor(), config_path().parent / "cache/plugins")
     print("Проект подготовлен: runtime, плагины и C++-модуль установлены.")
@@ -280,6 +280,7 @@ HELP = """Пишите задачу обычными словами и нажи�
 /hooks [путь|off|reset]  показать, подключить доверенный JSON или отключить хуки
 /diagnose   отчёт о последней остановленной задаче; /diagnose ID — о конкретной
 /resume ID  продолжить остановленную задачу
+дальше      возобновить выбранную остановленную задачу
 /answer ID ТЕКСТ  ответить на уточняющий вопрос агента
 /pause ID   запросить паузу задачи, запущенной в другом окне
 /plan ЗАДАЧА  осмотреть проект и показать первый пакет изменений без применения
@@ -293,14 +294,26 @@ HELP = """Пишите задачу обычными словами и нажи�
 /editor     открыть Unreal (сервер модели запускается отдельно)
 /delete МЕТКА  удалить один актор с точной меткой после подтверждения
 /install    установить runtime в закрытый проект
+/recover    обработать полученный ответ или снять зависший запрос на чтение при закрытом Unreal
 /help       эта справка
 /exit       выйти"""
 
 
 def show_progress(event):
     kind = event.get("kind")
+    if kind in {"prompt_plan", "prompt_progress"}:
+        from .task_history import format_prompt_plan
+        if kind == "prompt_plan":
+            print(format_prompt_plan(event["plan"]), flush=True)
+        else:
+            items = event["plan"]["items"]
+            done = sum(item["status"] == "verified" for item in items)
+            print(f"  Выполнено задач · {done} из {len(items)}", flush=True)
+        return
     if kind in {"plan_published", "plan_progress"}:
         plan = event["plan"]
+        if len(plan["items"]) == 1 and plan["items"][0]["title"] == "Verify requested outcome":
+            return
         print(f"  План · версия {plan['revision']}", flush=True)
         for number, item in enumerate(plan["items"], 1):
             label = {"active": "в работе", "planned": "ожидает", "verified": "проверено"}[item["status"]]
@@ -319,12 +332,27 @@ def show_progress(event):
         print("  Правила проекта · " + event["source"] + " · " + event["sha256"][:12], flush=True)
     elif kind == "model_request":
         print("  Модель обдумывает следующий шаг…", flush=True)
+    elif kind == "model_service_retry":
+        print(f"  API временно недоступен (HTTP 503). Повтор {event['attempt']}/2 через {event['delay']} с…", flush=True)
+    elif kind == "model_format_retry":
+        print("  API вернул HTTP 400. Повторяю запрос в формате JSON с локальной проверкой.", flush=True)
     elif kind == "inspection_repeated":
         print("  Пропускаю повторные проверки. Использую уже собранные данные…", flush=True)
     elif kind == "context_compaction" and event.get("reason") == "pre_request_budget":
         print("  Сокращаю наблюдения перед отправкой, чтобы оставить место для ответа…", flush=True)
     elif kind == "context_compaction":
         print("  Ответ не поместился в контекст модели. Сокращаю наблюдения и повторяю запрос…", flush=True)
+    elif kind == "spatial_plan":
+        print(f"  Пространственный план · групп {event['groups']} · пакетов команд {event['batches']}", flush=True)
+    elif kind == "execution_budget_extended":
+        print(f"  Unreal подтвердил новые изменения · лимит шагов увеличен до {event['limit']}", flush=True)
+    elif kind == "visual_review_policy" and event['policy']['status'] == 'unavailable':
+        print("  Визуальная проверка недоступна · " + event['policy']['reason'], flush=True)
+    elif kind == "spatial_outcome":
+        print("  Проверка результата · " + event['review']['reason'], flush=True)
+    elif kind == "discovery_focus":
+        print(f"  Справка приостановлена · {event['used']}/{event['limit']}. "
+              "Перехожу к проверке фактов или выполнению шага.", flush=True)
     elif kind == "tool_help":
         print("  Справка harness: " + event["query"], flush=True)
     elif kind == "recovery_started":
@@ -477,6 +505,15 @@ def launch(argv=None, *, cli_main=None):
                 settings["api_key"] = getpass.getpass("API-ключ (пусто — очистить): ")
                 print("Ключ задан только для этого сеанса и не сохраняется в настройках.")
                 continue
+            if task == "/recover":
+                project = project_file(settings["project"])
+                recovery = FileExecutionTransport(Path(project).parent).recover_pending(
+                    discard_read_only=not editor_running(project))
+                if recovery["status"] == "idle":
+                    print("Ожидающих запросов нет.")
+                else:
+                    print("Канал Unreal разблокирован. Архив · " + recovery["archive"])
+                continue
             if task == "/install":
                 install_runtime(settings)
                 continue
@@ -559,6 +596,12 @@ def launch(argv=None, *, cli_main=None):
             if not settings.get("model"):
                 print("Сначала выберите модель через /setup.")
                 continue
+            if mode in {"auto", "review"} and session:
+                from .task_history import continuation_target
+                target = continuation_target(settings["project"], session, task)
+                if target:
+                    print("Продолжаю сохранённую задачу · " + target)
+                    task = "/resume " + target
             from .policy import infer_read_only
             auto_start = (settings.get("auto_editor", False) and not args.no_editor
                           and mode in {"auto", "review"} and not task.startswith("/") and not infer_read_only(task))
@@ -573,7 +616,7 @@ def launch(argv=None, *, cli_main=None):
                        "--timeout", str(budgets.get('unreal_timeout', 120)),
                        "--llm-timeout", str(budgets.get('timeout', 300)),
                        "--task-timeout", str(budgets.get('task_timeout', 900)),
-                       '--max-steps', str(budgets.get('max_steps', 8)), '--max-commands', str(budgets.get('max_commands', 80))]
+                       '--max-commands', str(budgets.get('max_commands', 80))]
             options.extend(hook_options)
             if not skills_enabled:
                 options.append("--no-skills")
@@ -604,7 +647,8 @@ def launch(argv=None, *, cli_main=None):
                 command = ["resume", selected, *options]
             else:
                 command = ["ask", task, *options, *(["--session", session] if session else [])]
-            cli_main(command, result_callback=remember, progress_callback=show_progress, result_formatter=interactive_result)
+            cli_main(command, result_callback=remember, progress_callback=show_progress,
+                     result_formatter=interactive_result, auto_save=True)
             if captured:
                 session = captured[-1]
         except EOFError:

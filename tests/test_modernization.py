@@ -114,10 +114,32 @@ class ModernizationTests(unittest.TestCase):
             planner._request_safe({'messages': []}, {})
         self.assertNotIn('response_format', request.call_args.args[0])
 
+    def test_provider_oneof_rejection_skips_other_unions_but_keeps_simple_schema(self):
+        planner = OpenAICompatiblePlanner(model='provider-no-oneof', profile={'probe_schema': False})
+        rejected = HTTPError('http://fixture', 400, 'invalid', {},
+                             BytesIO(b"Invalid schema: 'oneOf' is not permitted"))
+        schema = {'oneOf': [{'type': 'object', 'required': ['a']}, {'type': 'object', 'required': ['b']}]}
+        second = {'type': 'object', 'properties': {'field': {'oneOf': [{'type': 'string'}, {'type': 'integer'}]}}}
+        with patch.object(planner, '_request', side_effect=[rejected, response({}), response({}), response({})]) as request:
+            for output in (schema, second, {'type': 'object', 'properties': {}}):
+                planner._request_safe({'messages': []}, {}, output_schema=output)
+        self.assertEqual([call.args[0]['response_format']['type'] for call in request.call_args_list],
+                         ['json_schema', 'json_object', 'json_object', 'json_schema'])
+
+    def test_probe_retains_redacted_schema_rejection_after_fallback(self):
+        planner = OpenAICompatiblePlanner(model='reject-schema', api_key='test-secret')
+        error = HTTPError('http://fixture', 400, 'invalid', {}, BytesIO(b'Invalid schema: missing type test-secret'))
+        with patch.object(planner, '_request', side_effect=[error, response({'probe': 'unconstrained'})]):
+            result = planner.probe_capabilities(refresh=True)
+        self.assertFalse(result['schema_constraint_probe'])
+        self.assertIn('HTTP 400', result['probe_error'])
+        self.assertNotIn('test-secret', result['probe_error'])
+
     def test_schema_probe_checks_behavior_and_cache_is_model_scoped(self):
         OpenAICompatiblePlanner.CAPABILITY_CACHE.clear()
         planner = OpenAICompatiblePlanner(model='probe-model')
         def obey_schema(payload, headers):
+            self.assertEqual(payload['response_format']['json_schema']['schema']['properties']['probe']['type'], 'string')
             return response({'probe': payload['response_format']['json_schema']['schema']['properties']['probe']['const']})
         with patch.object(planner, '_request', side_effect=obey_schema) as request:
             self.assertTrue(planner.probe_capabilities()['schema_constraint_probe'])
@@ -159,7 +181,10 @@ class ModernizationTests(unittest.TestCase):
 
     def test_all_canonical_tools_have_semantics_and_valid_examples(self):
         catalog = describe_contract()
-        self.assertEqual(len(catalog), 50)
+        from scripts.validate_install import action_handlers_from_python
+        executor = Path(__file__).resolve().parents[1] / 'templates/unreal-project/Content/Python/execute_actions.py'
+        self.assertCountEqual([m['name'] for m in catalog], action_handlers_from_python(executor))
+        self.assertFalse(next(m for m in catalog if m['name'] == 'graph.search_functions')['mutates'])
         self.assertFalse(next(m for m in catalog if m['name'] == 'level.raycast')['mutates'])
         for meta in catalog:
             self.assertTrue(meta['description'])

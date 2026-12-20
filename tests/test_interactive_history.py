@@ -76,7 +76,27 @@ class InteractiveHistoryTests(unittest.TestCase):
         _, output, calls, _, _ = self.run_cli(["/continue aaaa", "/continue bbbb", "/continue ../bad", "дальше", "/exit"], model="fixture")
         self.assertIn("Задача не найдена", output)
         self.assertIn("однозначный префикс", output)
-        self.assertEqual(calls[0][calls[0].index("--session") + 1], self.identifier)
+        self.assertEqual(calls[0][:2], ["resume", self.identifier])
+
+    def test_continuation_is_scoped_to_selected_stopped_task(self):
+        _, _, calls, _, _ = self.run_cli(["/continue aaaa", "Продолжай работу!", "дальше создай куб",
+                                          "/plan дальше", "/new", "дальше", "/exit"], model="fixture")
+        self.assertEqual(calls[0][:2], ["resume", self.identifier])
+        self.assertEqual([cmd[0] for cmd in calls[1:]], ["ask"] * 3)
+        self.state['status'] = 'completed'
+        self.write_state()
+        self.assertIsNone(task_history.continuation_target(self.project, self.identifier, "дальше"))
+
+    def test_legacy_continuation_only_skips_unmodified_discovery(self):
+        wrapper = dict(self.state, task_id='b' * 32, parent_task_id=self.identifier,
+                       task='дальше', criteria=[], report={'phase': 'unsupported'},
+                       events=[{'kind': 'unreal_request', 'document': {'commands': [{'action': 'level.inspect'}]}}])
+        path = self.root / 'Saved/HarnessTasks' / (wrapper['task_id'] + '.json')
+        path.write_text(json.dumps(wrapper), encoding='utf-8')
+        self.assertEqual(task_history.continuation_target(self.project, wrapper['task_id'], 'continue'), self.identifier)
+        wrapper['events'][0]['document']['commands'][0]['action'] = 'asset.create'
+        path.write_text(json.dumps(wrapper), encoding='utf-8')
+        self.assertEqual(task_history.continuation_target(self.project, wrapper['task_id'], 'continue'), wrapper['task_id'])
 
     def test_ambiguous_prefix_and_empty_history(self):
         rows = [{"task_id": "a" * 32}, {"task_id": "a" * 31 + "b"}]

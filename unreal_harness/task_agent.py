@@ -14,6 +14,7 @@ from .hooks import Hooks, HookError
 from .compatibility import runtime_catalog, validate_runtime_commands
 from .task_store import load_task, recover_task, project_root, import_checkpoints
 from .memory import ProjectMemory, now
+from .model_profile import DEFAULTS as PROFILE_DEFAULTS
 from .guidance import enrich_catalog, tool_help, execution_feedback, resolve_known_help
 from .providers import PlanningFailure
 from .protocol import observed_actor_classes
@@ -24,13 +25,17 @@ from .control import derive_state, command_key, signature, semantic_result, stra
 from .build_info import HOST_BUILD
 from .permissions import ApprovalStop, MODES, review_batch
 from .goal_checks import goal_probes, verify_goal
-from .requirements import persistence_probes, persistence_errors, requests_save
+from .requirements import persistence_probes, persistence_errors, requests_save, pending_blueprint_compiles
 from .control import completed_mutations
 from . import work_plan
 from .task_store import save_task
 from .requirements import guard_writes
+from .discovery import DiscoveryBudget
+from .tool_memory import restore_tool_memory, tool_memory_context
+from .plan_scope import permits_builtin_geometry
 from .dimensions import validate_dimension_plan, dimension_probes, verify_dimensions
-from .visual_evidence import requires_visual_review, visual_evidence
+from .visual_evidence import visual_evidence, visual_review_policy, image_sharing_allowed
+from .scene_program import SceneRun, readback
 from .session_control import OperatorPause, pause_path
 from .project_instructions import read_instructions
 
@@ -44,10 +49,10 @@ def compact(value, depth=0, targets=()):
 
 
 class TaskAgent:
-    def __init__(self, transport, planner, *, max_steps=8, max_commands=80, task_timeout=300, hooks=None,
+    def __init__(self, transport, planner, *, max_steps=PROFILE_DEFAULTS['max_steps'], max_commands=80, task_timeout=300, hooks=None,
                  progress_callback=None, permissions="auto", approve=None, project_instructions=True,
                  max_inspection_rounds=6, system_policy=None, authority=None, scopes=(),
-                 review_assignments=None, snapshot_reviewer=None):
+                 review_assignments=None, snapshot_reviewer=None, auto_save=False, acknowledge_dirty=None):
         if (review_assignments is None) != (snapshot_reviewer is None):
             raise ValueError("Review assignments and reviewer must be configured together")
         self.review_assignments, self.snapshot_reviewer = review_assignments, snapshot_reviewer
@@ -67,23 +72,34 @@ class TaskAgent:
         if not math.isfinite(task_timeout) or task_timeout <= 0:
             raise ValueError("task_timeout must be finite and positive")
         self.configured_hooks = hooks
+        self.auto_save = auto_save
+        self.acknowledge_dirty = acknowledge_dirty
+        self.plan_prompt = False
+        self.prompt_plan = None
         self.progress_callback = progress_callback
         self.hooks = hooks if hooks is not None else Hooks()
         self.transport, self.planner = transport, planner
         self.max_steps, self.max_commands, self.task_timeout = max_steps, max_commands, task_timeout
+        self.initial_steps = max_steps
 
     def resume(self, task_id, *, answer=None):
         root = getattr(self.transport, "project_root", None)
         if root is None:
             raise ValueError("Resume requires a project-bound transport")
         state = load_task(root, task_id)
+        if self.plan_prompt:
+            self.prompt_plan = copy.deepcopy(state.get("prompt_plan"))
         if state.get("status") == "completed" or state["report"].get("success"):
             raise ValueError("Task already completed; use ask --session for a new request")
         task = state["task"]
+        if self.prompt_plan and len(self.prompt_plan["items"]) > 1:
+            task = state.get("prompt_stage", task)
         if state["report"].get("phase") == "clarification":
             if not isinstance(answer, str) or not answer.strip() or len(answer) > 2000:
                 raise ValueError("Answer required (1–2000 characters): " + state["report"]["question"])
             task += "\nUser clarification: " + answer.strip()
+            if self.prompt_plan and explicitly_read_only(answer):
+                self.prompt_plan["read_only"] = True
         elif answer is not None:
             raise ValueError("This task is not awaiting clarification")
         return self.run(task, read_only=state["read_only"], verify=state.get("verify"), _resume=state)
@@ -102,7 +118,9 @@ class TaskAgent:
         if _resume and _resume.get("permissions") in {"review", "plan"} and self.mode == "auto":
             self.mode = "review"
         read_only = read_only or self.mode == "read-only"
-        inferred_read_only = infer_read_only(task)
+        from . import prompt_plan
+        inferred_read_only = (prompt_plan.stage_read_only(self.prompt_plan)
+                              if self.plan_prompt and self.prompt_plan else infer_read_only(task))
         self.play_only = (bool(_resume.get("play_only")) and self.mode != "read-only" if _resume is not None else
                           not read_only and inferred_read_only and requests_play_verification(task)
                           and not explicitly_read_only(task))
@@ -111,6 +129,13 @@ class TaskAgent:
         self.started = time.monotonic()
         self.deadline = self.started + self.task_timeout
         self._baseline = None
+        self._acknowledged = set()
+        self.max_steps = self.initial_steps
+        self.progress_labels = set()
+        self.scene_program = copy.deepcopy((_resume or {}).get('scene_program'))
+        self.scene_reserve = 0
+        self.scene_failure = (_resume or {}).get('report', {}) if self.scene_program else {}
+        self.scene_world = (_resume or {}).get('scene_world')
         self._world_evidence = []
         if hasattr(self.planner, '_previous_call'):
             self.planner._previous_call = None
@@ -124,7 +149,9 @@ class TaskAgent:
         self.history, self.events = [], []
         self._cursor = {}
         self._safe_history = []
-        self.discovery_count = 0
+        self._archived_reads = []
+        self.discovery = DiscoveryBudget(self.max_steps, self.max_inspection_rounds)
+        self.tool_memory = None
         self.knowledge_scope = None
         self.criteria = []
         self.criteria_source = (_resume or {}).get('criteria_source', (_resume or {}).get('report', {}).get('criteria_source', 'model'))
@@ -138,10 +165,13 @@ class TaskAgent:
         previous_instructions = getattr(self.planner, "project_instructions", None)
         previous_lifecycle = getattr(self.planner, "lifecycle", None)
         previous_pause = getattr(self.planner, "check_pause", None)
+        previous_prompt = getattr(self.planner, "prompt_context", None)
         self._hook_depth = 0
         attached = False
         self.task = task
         self.read_only, self.verify = read_only, copy.deepcopy(verify)
+        self.original_input = task
+        self.original_read_only = read_only
         self.parent_task_id = (_resume or {}).get("task_id") or session
         self.previous_task = None
         self.pending_proposal = None
@@ -169,6 +199,7 @@ class TaskAgent:
                     if root is None:
                         raise ValueError("Sessions require a project-bound transport")
                     saved = recover_task(root, _resume or load_task(root, session))
+                    self.tool_memory = saved.get("tool_memory")
                     if _resume is not None:
                         if self.configured_hooks is None:
                             from .hooks import verify_saved_hooks
@@ -180,6 +211,10 @@ class TaskAgent:
                             self.hooks = Hooks(settings["entries"], cwd=settings["cwd"])
                         self.history = copy.deepcopy(saved["history"])
                         self.events = copy.deepcopy(saved["events"])
+                        archived = next((e['history_offset'] for e in reversed(self.events)
+                                         if e.get('kind') == 'discovery_invalidated'), 0)
+                        if archived and 0 < archived <= len(self.history) and self._only_discovery(self.history[:archived]):
+                            self._archived_reads, self.history = self.history[:archived], self.history[archived:]
                         self.criteria = copy.deepcopy(saved["criteria"])
                         if saved.get("report", {}).get("phase") == "approval_required":
                             self.pending_proposal = copy.deepcopy(saved["report"]["proposal"]["commands"])
@@ -227,7 +262,19 @@ class TaskAgent:
                                  "sha256": instructions["sha256"]})
                 self._lifecycle("session_start", {"resuming": self.resuming})
                 self._lifecycle("user_prompt_submit", {"prompt": task})
+                if self.plan_prompt and not self.prompt_plan and not self.resuming:
+                    prompt_plan.begin(self, task, read_only, verify)
+                    if len(self.prompt_plan["items"]) > 1:
+                        task = self.task = self.prompt_plan["items"][0]["title"]
+                    read_only = self.read_only = read_only or prompt_plan.stage_read_only(self.prompt_plan)
+                if self.prompt_plan:
+                    prompt_plan.activate(self)
                 self.report = self._run(task, read_only=read_only, verify=verify)
+                if self.report.get('success') and self.prompt_plan:
+                    try:
+                        prompt_plan.verify_stage(self, self.report)
+                    except ValueError as exc:
+                        self.report.update(success=False, phase='requirement_verification', error=str(exc))
                 if self.report.get("success"):
                     try:
                         self._lifecycle("before_completion", {"report": self.report, "plan": self.active_plan})
@@ -252,6 +299,7 @@ class TaskAgent:
                 self.planner.project_instructions = previous_instructions
                 self.planner.lifecycle = previous_lifecycle
                 self.planner.check_pause = previous_pause
+                self.planner.prompt_context = previous_prompt
         self.status = "completed" if self.report.get("success") else "stopped"
         if self.parent_task_id:
             self.report["parent_task_id"] = self.parent_task_id
@@ -286,10 +334,13 @@ class TaskAgent:
             except (OSError, RuntimeError, ValueError) as exc:
                 self.report.update(success=False, phase="hooks", error=str(exc))
         self.status = "completed" if self.report.get("success") else "stopped"
-        last_check_index = next((i for i in range(len(self.history) - 1, -1, -1) if self.history[i].get('phase') == 'acceptance'), None)
-        latest_checks = self.history[last_check_index].get('checks', []) if last_check_index is not None else []
-        self.report['latest_acceptance'] = latest_checks
-        stale = last_check_index is not None and any(any(is_mutating(c) for c in h.get('document', {}).get('commands', [])) for h in self.history[last_check_index + 1:])
+        from .requirements import acceptance_snapshot
+        latest_checks, stale = acceptance_snapshot(self.history)
+        self.report['acceptance_stale'] = stale
+        self.report['historical_acceptance'] = latest_checks if stale else []
+        self.report['latest_acceptance'] = [] if stale else latest_checks
+        if stale:
+            self.report.pop('acceptance', None)
         known_checks = [] if stale or 'unknown' in str(self.report.get('error', '')).lower() else latest_checks
         self.report['outcome'] = ('confirmed_success' if self.report.get('success') else 'refused' if self.report.get('error_category') == 'refusal'
                                   else 'unconfirmed' if self.report.get('phase') == 'unsupported' and not self.report.get('unsupported_verified')
@@ -297,7 +348,7 @@ class TaskAgent:
                                   else 'partial_success' if any(c.get('success') for c in known_checks)
                                   else 'unconfirmed' if self.changed or self.report.get('phase') in {'budget', 'verify'} else 'error')
         self.report['remaining_checks'] = [c['id'] for c in self.criteria if not any(a.get('id') == c['id'] and a.get('success') for a in known_checks)]
-        self.report["remaining_checks"].extend(c["id"] for c in latest_checks
+        self.report["remaining_checks"].extend(c["id"] for c in known_checks
                                                 if c.get("host_requirement") and not c["success"])
         self.report['continuation'] = ('not_required' if self.report.get('success') else 'requires_execution_reconciliation' if 'Execution status is unknown' in str(self.report.get('error', '')) else 'resume_with_inspection' if self.criteria else 'new_plan_required')
         if self.report.get("phase") == "approval_required":
@@ -315,6 +366,11 @@ class TaskAgent:
             if self.memory:
                 self._lifecycle("memory_write", {"scope": "task_summary", "report": self.report})
                 self._memory_summary_approved = True
+            if self.prompt_plan:
+                for item in self.prompt_plan["items"]:
+                    if item.get("task_id") == self.run_id and self.report.get("success"):
+                        item["status"] = "verified"
+                self.report["prompt_plan"] = copy.deepcopy(self.prompt_plan)
             self._persist()
         except HookError as exc:
             self.report.update(success=False, phase="hooks", error=str(exc), outcome="error")
@@ -340,6 +396,14 @@ class TaskAgent:
                 self._persist()
             except (OSError, ValueError) as exc:
                 self.report["diagnostics_error"] = str(exc)
+        if self.prompt_plan and not self.report.get("success"):
+            for item in self.prompt_plan["items"]:
+                if item.get("task_id") == self.run_id:
+                    item["status"] = "active"
+            self.report["prompt_plan"] = copy.deepcopy(self.prompt_plan)
+        if self.prompt_plan and self.progress_callback:
+            self.progress_callback({"kind": "prompt_progress", "plan": copy.deepcopy(self.prompt_plan),
+                                    "task_id": self.run_id, "success": self.report.get("success", False)})
         return self.report
 
     def _goal_usage(self):
@@ -347,10 +411,16 @@ class TaskAgent:
             'attempts': 1, 'execution_steps': self.step_count, 'commands': self.command_count,
             'discovery': self.discovery_count, 'seconds': round(time.monotonic() - self.started, 3)}.items()}
 
+    @property
+    def discovery_count(self):
+        return self.discovery.used
+
     def _charge_discovery(self):
-        self.discovery_count += 1
-        if self.discovery_count >= min(self.max_steps, self.max_inspection_rounds * 2):
-            raise DiscoveryBudgetExceeded("Local discovery budget exhausted")
+        if not self.discovery.charge(self.criteria):
+            raise DiscoveryBudgetExceeded("Discovery paused until new project evidence is obtained")
+        status = self.discovery.view(self.criteria)
+        if status['focus']:
+            self._event({'kind': 'discovery_focus', **status})
 
     def _check_pause(self):
         if self.pause_request and self.pause_request.is_file():
@@ -402,10 +472,15 @@ class TaskAgent:
                                             "authority": self.run_authority, "compaction": self.compaction,
                                             "system_policy_hash": self.system_policy_hash,
                                             "instruction_scopes": list(map(str, self.run_scopes)),
-                                            "read_only": self.read_only, "play_only": self.play_only, "verify": self.verify,
+                                            "read_only": self.original_read_only, "play_only": self.play_only, "verify": self.verify,
                                             "hooks": self.hooks.settings(),
                                             "previous_task": self.previous_task, "active_plan": self.active_plan,
-                                            "task_id": self.run_id, "task": self.task, "criteria": self.criteria,
+                                            "prompt_plan": self.prompt_plan,
+                                            "tool_memory": self.tool_memory,
+                                            "scene_program": self.scene_program,
+                                            "scene_world": self.scene_world,
+                                            "task_id": self.run_id, "task": self.original_input, "criteria": self.criteria,
+                                            "prompt_stage": self.task,
                                             'criteria_source': self.criteria_source,
                                             "probe_overrides": self.probe_overrides,
                                             "history": self.history, "events": self.events, "report": self.report,
@@ -416,7 +491,8 @@ class TaskAgent:
             state.pop('events')
             state.pop('history')
             state = redact(state, secrets)
-            self._safe_history.extend(redact(self.history[len(self._safe_history):], secrets))
+            history = self._archived_reads + self.history if self._archived_reads else self.history
+            self._safe_history.extend(redact(history[len(self._safe_history):], secrets))
             state.update(events=self.events, history=self._safe_history)
             save_task(self.transport.project_root, state, cursor=self._cursor)
             if self.memory and not self._hook_depth and (self.status == "running" or self._memory_summary_approved):
@@ -457,6 +533,12 @@ class TaskAgent:
         if self._goal_usage()['attempts'] > 32:
             raise RuntimeError("Whole-goal limit of 32 attempts reached")
         document = copy.deepcopy(document)
+        document.pop("auto_save", None)
+        document.pop("auto_save_owned_packages", None)
+        if phase != 'visual_inspect':
+            document.pop('viewport_capture', None)
+        if phase == 'baseline':
+            self._auto_saved_packages = set()
         document["run_id"] = uuid.uuid4().hex
         try:
             settings = getattr(self.planner, 'profile', {})
@@ -466,13 +548,36 @@ class TaskAgent:
                                  and phase in {'acceptance', 'explicit_verification'},
                                  max_mutations=settings.get('max_mutations'), max_reads=settings.get('max_reads'))
             guard_writes(self.task, document['commands'], self.history[self.attempt_start:])
+            from .policy import forbids_play
+            from .requirements import forbids_save
+            original = self.prompt_plan['task'] if self.prompt_plan else self.task
+            if (forbids_play(original) or forbids_play(self.task)) and any(
+                    c['action'] == 'gameplay.verify_startup' for c in document['commands']):
+                raise ValueError('The request forbids starting Play')
+            no_save = forbids_save(original) or forbids_save(self.task)
+            if original != self.task and forbids_save(original):
+                guard_writes(original, document['commands'], self.history[self.attempt_start:])
             if self.run_authority is not None:
                 from .project_instructions import validate_authority
                 validate_authority(document, self.run_authority)
             validate_runtime_commands(document['commands'], self.runtime_schemas)
+            if self.auto_save and not no_save and self.run_authority is None and not document.get('dry_run') and any(
+                is_mutating(command) and command['action'] not in {'gameplay.verify_startup', 'level.open'}
+                for command in document['commands']
+            ):
+                document['auto_save'] = True
+                document['auto_save_owned_packages'] = sorted(getattr(self, '_auto_saved_packages', set()))
+                world = (self._baseline or {}).get('world') or ''
+                if world.startswith('/Temp/') and any(
+                    is_mutating(command) and command['action'].startswith('level.')
+                    for command in document['commands']
+                ):
+                    raise ValueError('Сохраните текущий уровень через Ctrl+S в Unreal и продолжите задачу через /resume.')
             if self._baseline is not None:
                 from .project_instructions import validate_write_baseline
-                validate_write_baseline(expand_document_recipes(document)[0], self._baseline, self.run_authority)
+                expanded = expand_document_recipes(document)[0]
+                baseline = self._review_resume_targets(expanded)
+                validate_write_baseline(expanded, baseline, self.run_authority)
         except ValueError as exc:
             self._event({'kind': 'policy_rejected', 'phase': phase, 'category': 'permissions', 'error': str(exc)})
             raise
@@ -499,6 +604,13 @@ class TaskAgent:
         self._hooks("before_action", document=document, phase=phase)
         self._check_pause()
         remaining = self._remaining()
+        if not document.get('dry_run') and expanded_commands and expanded_commands[0]['action'] == 'gameplay.verify_startup':
+            from .action_contract import play_duration
+            seconds = play_duration(expanded_commands[0]['arguments'].get('steps', []))
+            if (seconds > 0 and hasattr(self.transport, 'reasoning_session')
+                    and seconds + 25 > min(getattr(self.transport, 'timeout', remaining), remaining)):
+                raise ValueError(f'Play requires {seconds + 25:g}s including startup and shutdown. '
+                                 'Reduce step durations or increase the transport and task timeouts.')
         self.command_count += count
         self._event({"kind": "unreal_request", "phase": phase, "document": document,
                      'policy': {'allowed': True, 'read_only': self.read_only, 'mutations': sum(is_mutating(c) for c in document['commands'])}})
@@ -512,6 +624,17 @@ class TaskAgent:
         except (UnrealExecutionError, OSError) as exc:
             raise RuntimeError("Execution status is unknown; task stopped without retry: " + str(exc)) from exc
         validate_response(result, document, correlation=False)
+        if document.get('auto_save') and not document.get('dry_run'):
+            owned = getattr(self, '_auto_saved_packages', set())
+            for command in result.get('commands', []):
+                if command.get('success') and not command.get('skipped'):
+                    owned.update(command.get('auto_saved_packages', []))
+            self._auto_saved_packages = owned
+        if not document.get('dry_run') and phase not in {'capabilities', 'baseline'}:
+            self.discovery.observe(result)
+        if (self._baseline is not None and result['success'] and not document.get('dry_run')
+                and document['commands'][0]['action'] == 'level.open'):
+            self._baseline = dict(self._baseline, world=result['commands'][0]['data']['world'])
         self.changed.update(result.get("changed_objects", []))
         self._event({"kind": "unreal_response", "phase": phase, "request_id": document["run_id"], "result": result,
                      'category': None if result['success'] else 'unreal_execution'})
@@ -528,6 +651,29 @@ class TaskAgent:
             self._persist()
             raise
         return result
+
+    def _review_resume_targets(self, document):
+        """Only an interactive operator can opt into saving existing edits on resume."""
+        baseline = self._baseline
+        if (not self.resuming or self.mode != 'review' or not self.acknowledge_dirty
+                or self.run_authority is not None or document.get('dry_run')
+                or baseline.get('complete') is not True):
+            return baseline
+        from .requirements import _package
+        dirty = baseline.get('dirty_packages')
+        if not isinstance(dirty, list) or not all(isinstance(p, str) for p in dirty):
+            return baseline
+        prior = {_package(p) for p in self.changed}
+        targets = {_package(c['arguments'].get('blueprint')) for c in document['commands']
+                   if c['action'].startswith('blueprint.') and is_mutating(c)}
+        for path in dirty:
+            package = _package(path)
+            if package and package in prior and package in targets and path not in self._acknowledged:
+                accepted = self.acknowledge_dirty(path) is True
+                self._event({'kind': 'dirty_package_review', 'package': path, 'accepted': accepted})
+                if accepted:
+                    self._acknowledged.add(path)
+        return dict(baseline, dirty_packages=[p for p in dirty if p not in self._acknowledged])
 
     @staticmethod
     def _signatures(commands):
@@ -546,12 +692,78 @@ class TaskAgent:
             raise ValueError("This phase permits only read-only commands")
         return document
 
+    @staticmethod
+    def _only_discovery(history):
+        for entry in history:
+            if entry.get('phase') not in {'research', 'reconcile', 'criteria_inspection'}:
+                return False
+            if any(is_mutating(c) for c in entry.get('document', {}).get('commands', [])):
+                return False
+        return True
+
+    def _prior_discovery_contract(self):
+        """Only unfinished discovery can be restarted without reconciling writes."""
+        if not self.resuming or self.criteria or self.changed or not self.history or not self._only_discovery(self.history):
+            return None
+        for event in reversed(self.events):
+            if event.get('kind') == 'unreal_response' and event.get('phase') == 'capabilities':
+                for command in event['result'].get('commands', []):
+                    if command.get('action') == 'system.capabilities' and command.get('success'):
+                        return command.get('data', {}).get('contract_fingerprint')
+        return None
+
+    def _finalize_blueprints(self, task, available, probes, verify):
+        """Compile only requested, edited Blueprints through normal review and preflight."""
+        from .requirements import forbids_save
+        if (self.read_only or 'blueprint.compile' not in available or not requests_save(task, read_only=False)
+                or forbids_save(task) or (self.prompt_plan and forbids_save(self.prompt_plan['task']))):
+            return
+        active = next((item for item in self.active_plan['items'] if item['status'] != 'verified'), None)
+        if not active or 'blueprint.compile' not in active['writes']:
+            return
+        # Resume has already reconciled with the editor. A reviewable compile
+        # may be the only outstanding operation from the previous attempt.
+        start = 0 if self.resuming and self.mode == 'review' else self.attempt_start
+        targets = pending_blueprint_compiles(probes, self.history[start:])
+        if not targets:
+            return
+        completed = completed_mutations(self.events)
+        commands = [{'id': f'finalize_{index}', 'action': 'blueprint.compile',
+                     'arguments': {'blueprint': path, 'save': True}} for index, path in enumerate(targets)]
+        commands = [c for c in commands if command_key(c) not in completed]
+        reserve = len({command_key(p['command']) for p in probes}) + len((verify or {}).get('commands', []))
+        if not commands or self.command_count + 2 * len(commands) + reserve > self.max_commands:
+            return
+        for command in commands:
+            doc = self._normalize({'commands': [command]}, available)
+            work_plan.allow_batch(self.active_plan, doc['commands'])
+            for dry_run, phase in ((True, 'preflight'), (False, 'action')):
+                result = self._submit(dict(doc, dry_run=dry_run), phase)
+                if not dry_run or not result.get('success'):
+                    self.history.append({'phase': phase, 'document': doc, 'result': result})
+                    self.last_execution = result
+                    self._persist()
+                if not result.get('success'):
+                    return
+
     def _run(self, task, *, read_only, verify):
+        prior_contract = self._prior_discovery_contract()
         capabilities = self._submit({"commands": [{"id": "capabilities", "action": "system.capabilities", "arguments": {}}]}, "capabilities")
         commands = capabilities.get("commands", [])
         if not capabilities.get("success") or not commands or not isinstance(commands[0].get("data"), dict):
             return {"success": False, "phase": "capabilities", "result": capabilities}
         data = commands[0]["data"]
+        if prior_contract and data.get('contract_fingerprint') and prior_contract != data['contract_fingerprint']:
+            # The parent checkpoint and raw Unreal events retain the old reads.
+            # Do not use old capabilities to deduplicate new native inspections.
+            self._event({'kind': 'discovery_invalidated', 'previous_contract': prior_contract,
+                         'current_contract': data['contract_fingerprint'],
+                         'history_offset': len(self._archived_reads) + len(self.history)})
+            self._archived_reads.extend(self.history)
+            self.history = []
+            self.attempt_start = 0
+            self.compaction = None
+            self.tool_memory = None
         self._world_evidence = [{"result": capabilities}]
         if self.memory:
             from .context import knowledge_scope
@@ -568,7 +780,13 @@ class TaskAgent:
         catalog, self.runtime_schemas = runtime_catalog(data, actions, lambda: self._submit(
             {"commands": [{"id": "describe", "action": "system.describe_actions", "arguments": {}}]}, "capabilities"))
         catalog = enrich_catalog(catalog, task)
-        catalog = [meta for meta in catalog if meta['name'] != 'level.delete_actor']
+        excluded = {'level.delete_actor'}
+        from .policy import forbids_play
+        if forbids_play(self.prompt_plan['task'] if self.prompt_plan else task) or forbids_play(task):
+            excluded.add('gameplay.verify_startup')
+        if not permits_builtin_geometry(self.prompt_plan['task'] if self.prompt_plan else task):
+            excluded.add('level.create_primitive')
+        catalog = [meta for meta in catalog if meta['name'] not in excluded]
         if data.get("graph_bridge_available") is False:
             catalog = [meta for meta in catalog if not meta["name"].startswith(("graph.", "blueprint.graph."))]
         if read_only:
@@ -594,10 +812,13 @@ class TaskAgent:
                 if not inventory.get("success") or not inventory.get("commands"):
                     return {"success": False, "phase": "baseline", "error": "Could not inspect dirty packages"}
                 self._baseline = inventory["commands"][0].get("data") or {}
+                self._world_evidence.append({"result": inventory})
         from .skills import activate_skills
         activate_skills(self.planner, getattr(self.transport, 'project_root', None), task,
                         available, self._event, enabled=self.instructions_enabled and self.skills_enabled)
-        play_requested = requests_play_verification(task)
+        play_requested = requests_play_verification(task) or bool(
+            self.prompt_plan and any(i.get('task_id') == self.run_id and i.get('verification') == 'play'
+                                    for i in self.prompt_plan['items']))
         if play_requested and "gameplay.verify_startup" not in available:
             return {"success": False, "phase": "unsupported",
                     "error": "The requested Play verification is unavailable with the current runtime or read-only policy"}
@@ -617,13 +838,9 @@ class TaskAgent:
             validate_criteria(self.criteria, available)
             if play_requested and not any(c["command"]["action"] == "gameplay.verify_startup" for c in self.criteria):
                 raise ValueError("This checkpoint lacks the requested Play criterion. Start a new task to plan the check.")
-        restored_help = derive_state(task, self.events, self.criteria)['help_cache']
-        # Revalidate cached contracts against the current runtime and policy.
-        restored_help = {query: tool_help(catalog, query, 'reconcile' if self.resuming else 'research')
-                         for query, value in restored_help.items() if not value.get('name') or value.get('name') in available}
+        self.tool_memory = restore_tool_memory(self.tool_memory, catalog, events=self.events)
         context = {"capabilities": data, "action_catalog": catalog, "read_only": read_only, "play_only": self.play_only,
-                   "known_help": restored_help,
-                   "previous_task": self.previous_task}
+                   "previous_task": self.previous_task, "play_requested": play_requested}
         if hasattr(self.planner, 'prepare_fast_path'):
             self.planner._fast_recipe = None
             if not self.resuming and not self.previous_task:
@@ -645,7 +862,6 @@ class TaskAgent:
             if not isinstance(research, dict) or research.get("status") != "help":
                 break
             self._provide_help(research, context, catalog, research_phase)
-            self._charge_discovery()
             self._remaining()
         if not isinstance(research, dict):
             raise ValueError("Invalid research response")
@@ -675,6 +891,30 @@ class TaskAgent:
         bounded_plan = None
         bounded_executed = False
         reviewed_retry = False
+        scene = None
+        scope = getattr(self.planner, '_resolved_capability_scope', None) or {}
+        planned_layout = any(item.get('spatial') and item.get('task_id') == self.run_id
+                             for item in (self.prompt_plan or {}).get('items', []))
+        spatial_request = ((planned_layout or scope.get('task') == task and scope.get('spatial'))
+                           and not scope.get('playable') and not play_requested
+                           and hasattr(self.planner, 'prepare_spatial_plan'))
+        if self.scene_program or (spatial_request and not self.criteria and not read_only and not verify
+                                  and {'level.create_primitive', 'level.inspect'} <= available):
+            if read_only or not {'level.create_primitive', 'level.inspect'} <= available:
+                raise ValueError('Saved spatial plan requires permitted scene creation and inspection')
+            save = requests_save(task, read_only=read_only)
+            if save and 'project.save' not in available:
+                raise ValueError('Cannot persist the scene without project.save')
+            current_world = (self._baseline or {}).get('world') or data.get('editor_world')
+            if self.scene_world and self.scene_world != current_world:
+                raise ValueError('Open the original spatial plan world before resuming: ' + self.scene_world)
+            self.scene_world = current_world
+            scene = SceneRun(self, task, save, catalog)
+            if self.criteria and self.criteria != scene.criteria:
+                raise ValueError('Saved spatial plan conflicts with fixed criteria')
+            self.criteria = validate_criteria(scene.criteria, available)
+            self.criteria_source = 'spatial_plan'
+            self._event({'kind': 'spatial_plan', 'groups': len(scene.items), 'batches': len(scene.batches)})
         if (not self.criteria and not self.resuming and not read_only
                 and self.step_count + 2 <= self.max_steps and hasattr(self.planner, 'prepare_bounded_plan')):
             review_context = {**context, 'history': copy.deepcopy(self.history)}
@@ -727,6 +967,7 @@ class TaskAgent:
             while True:
                 remaining = max(0, self.max_inspection_rounds - inspection_rounds)
                 preparation_context["inspection_rounds_remaining"] = remaining
+                preparation_context["commands_remaining"] = self.max_commands - self.command_count
                 preparation_context["repeated_inspection"] = repeated
                 preparation_context['observed_actor_classes'] = sorted(observed_actor_classes(
                     [event['result'] for event in self.events if event.get('kind') == 'unreal_response']))
@@ -781,13 +1022,21 @@ class TaskAgent:
                                   self.runtime_schemas)
         phase = "action"
         write_actions = {m["name"] for m in catalog if m.get("mutates") or m.get("mutating")}
-        if not self.active_plan or self.replanning:
+        if scene:
+            self.active_plan = work_plan.publish(self.criteria, write_actions, self.active_plan,
+                reason='Spatial layout', milestones=scene.items)
+            scene.advance(self)
+            self._event({'kind': 'plan_published', 'plan': self.active_plan})
+        elif not self.active_plan or self.replanning or work_plan.refresh_default(self.active_plan, write_actions):
             self.active_plan = work_plan.publish(self.criteria, write_actions, self.active_plan,
                 reason="User clarification" if self.replanning else "Fixed acceptance criteria")
             self._event({"kind": "plan_published", "plan": self.active_plan})
         mutations = completed_mutations(self.events)
         requested_evidence = None
+        edited_since_check = False
+        best_passed = 0
         final_proof = False
+        budget_reason = "Execution step budget exhausted"
         while self.step_count < self.max_steps or final_proof:
             if len(self.history) - (self.compaction or {}).get('history_offset', 0) >= 16:
                 self._event({'kind': 'context_compaction', 'reason': 'session_history'})
@@ -824,8 +1073,10 @@ class TaskAgent:
             if requested_evidence is not None:
                 step_context['requested_evidence'] = requested_evidence
                 requested_evidence = None
-            if final_proof:
-                step = {'status': 'finish', 'commands': [], 'reason': 'Reserved host verification after final write'}
+            if scene and not final_proof:
+                step = scene.next_step(self)
+            elif final_proof:
+                step = {'status': 'finish', 'commands': [], 'reason': budget_reason + '. Run reserved host verification.'}
                 self._event({'kind': 'reserved_verification', 'commands_remaining': self.max_commands - self.command_count})
             elif self.play_only:
                 step = {'status': 'finish', 'commands': [], 'reason': 'Run isolated Play verification'}
@@ -844,7 +1095,6 @@ class TaskAgent:
             if step["status"] != "act" and step["commands"]:
                 raise ValueError("Only act steps may contain commands")
             if step["status"] in {"help", "recall"}:
-                self._charge_discovery()
                 self.step_count -= 1
             if step["status"] == "team":
                 if phase != "action" or self.team_session is None:
@@ -880,6 +1130,7 @@ class TaskAgent:
                 self._provide_help(step, context, catalog, phase)
                 continue
             if step["status"] == "recall":
+                self._charge_discovery()
                 query = step.get("memory_query")
                 if self.memory is None or not isinstance(query, str) or not query.strip() or len(query) > 500:
                     raise ValueError("Memory recall requires a project and a query of 1-500 characters")
@@ -898,7 +1149,7 @@ class TaskAgent:
                 if phase in {"research", "reconcile"}:
                     raise ValueError("Research/reconciliation must execute reads before finish")
                 probes = effective_criteria(self.criteria, self.probe_overrides)
-                disk_checks = persistence_probes(task, self.history)
+                disk_checks = persistence_probes(task, self.history, read_only=read_only)
                 dimension_checks = dimension_probes(task, history=self.history)
                 disk_count = len(disk_checks)
                 disk_checks = [*disk_checks, *goal_probes(task), *dimension_checks]
@@ -908,6 +1159,9 @@ class TaskAgent:
                         probe["id"] += "_"
                     reserved.add(probe["id"])
                 probes = [*probes, *disk_checks]
+                if not final_proof and not scene and not bounded_plan and not self.play_only:
+                    self._finalize_blueprints(task, available, probes, verify)
+                    mutations = completed_mutations(self.events)
                 self._lifecycle("before_verification", {"probes": probes})
                 cached_probes = {}
                 responses = []
@@ -921,11 +1175,26 @@ class TaskAgent:
                         reply["commands"][0]["id"] = cmd["id"]
                     responses.append(reply)
                 checks = evaluate_criteria(probes, responses)
+                if scene:
+                    try:
+                        evidence = []
+                        actors = readback(self.scene_program, responses, evidence=evidence)
+                        review = self._plan('review_spatial_plan', task, {
+                            'phase': 'as_built', 'constraints_verified': self.scene_program['constraints'],
+                            'verification': evidence, 'save_requested': requests_save(task, read_only=read_only),
+                            'actors': [{k: a[k] for k in ('label', 'primitive', 'location', 'rotation',
+                                       'scale', 'color', 'material', 'collision', 'hidden') if k in a} for a in actors]})
+                        self._event({'kind': 'spatial_outcome', 'review': review, 'verification': evidence})
+                        if review['verdict'] != 'matches':
+                            raise ValueError(review['reason'])
+                        checks.append({'id': 'host_spatial', 'success': True, 'description': review['reason']})
+                    except ValueError as exc:
+                        checks.append(self._requirement_failure('spatial', str(exc), reserved))
                 for check_result in checks[len(self.criteria):len(self.criteria) + disk_count]:
                     check_result["host_requirement"] = "persistence"
-                checks.extend(verify_goal(task, responses, self.history))
+                checks.extend(verify_goal(task, responses, self.history, program=self.scene_program))
                 checks.extend(verify_dimensions(task, responses[-len(dimension_checks):] if dimension_checks else [], history=self.history))
-                for error in persistence_errors(task, self.history):
+                for error in persistence_errors(task, self.history, read_only=read_only):
                     checks.append(self._requirement_failure("save", error, reserved))
                 visual = visual_evidence(task, self.events)
                 if visual["required"]:
@@ -934,14 +1203,22 @@ class TaskAgent:
                     else:
                         checks.append({"id": self._requirement_id("visual", reserved), "host_requirement": "visual",
                                        "description": visual["reason"], "success": True})
-                if requests_save(task) and (self.changed or disk_count or completed_mutations(self.events)) and all(c['success'] for c in checks):
+                if requests_save(task, read_only=read_only) and (self.changed or disk_count or completed_mutations(self.events)) and all(c['success'] for c in checks):
                     from .reopen import verify_saved_state
                     report = verify_saved_state(getattr(self.transport, 'project_root', None) or '',
                         [p for p in probes if not is_mutating(p['command'])], self._world_evidence + self.history, timeout=self._remaining())
                     if report['success']:
-                        extra = verify_goal(task, [report['result']], self.history)
+                        if scene:
+                            try:
+                                report['spatial_verification'] = []
+                                readback(self.scene_program, [{'success': True, 'commands': [c]}
+                                         for c in report['result']['commands']], phase='reopened',
+                                         evidence=report['spatial_verification'])
+                            except ValueError as exc:
+                                report['checks'].append(self._requirement_failure('spatial_disk', str(exc), reserved))
+                        extra = verify_goal(task, [report['result']], self.history, program=self.scene_program)
                         extra.extend(verify_dimensions(task, [report['result']], history=self.history))
-                        report['success'] = all(c['success'] for c in extra)
+                        report['success'] = all(c['success'] for c in extra + report['checks'])
                         report['checks'].extend(extra)
                     self._event({'kind': 'reopen_verification', 'report': report})
                     checks.append({'id': self._requirement_id('reopen', reserved), 'host_requirement': 'persistence',
@@ -956,13 +1233,17 @@ class TaskAgent:
                 self._event({'kind': 'verification', 'checks': checks})
                 self._lifecycle("after_verification", {"checks": checks})
                 self._persist()
-                if final_proof:
+                if final_proof and not (scene and not scene.batches and not scene.save):
                     extra = None
                     if verify and all(c['success'] for c in checks):
                         extra = self._submit(dict(verify, dry_run=False), 'explicit_verification')
                         self.history.append({'phase': 'explicit_verification', 'result': extra})
                     return {"success": False, "phase": "budget", "acceptance": checks, "reserved_explicit": extra,
-                            "error": "Execution step budget exhausted. Host checks recorded, planner completion still outstanding."}
+                            "error": budget_reason + ". Host checks recorded, planner completion still outstanding."}
+                if scene and not all(c['success'] for c in checks):
+                    return {'success': False, 'phase': 'verify', 'acceptance': checks,
+                            'error': 'Spatial verification failed: ' + '; '.join(
+                                c.get('description', c['id']) for c in checks if not c['success'])}
                 if visual["required"] and visual["status"] != "passed":
                     if (visual["status"] == "failed" and index + 1 < self.max_steps
                             and hasattr(self.planner, "recover_step")):
@@ -1002,6 +1283,15 @@ class TaskAgent:
                     reason = 'Play verification did not pass' if self.play_only else 'Plan read-back did not match'
                     return {'success': False, 'phase': 'verify', 'error': reason, 'acceptance': checks}
                 phase = "action"
+                passed = sum(1 for c in checks if c.get('success') and not c.get('host_requirement'))
+                improved = edited_since_check and passed > best_passed
+                best_passed = max(best_passed, passed)
+                edited_since_check = False
+                if improved:
+                    # The next action receives the failed IDs through execution_feedback.
+                    # Keep recovery attempts for stalled checks and execution failures.
+                    self._extend_steps(2, scene, 'verification')
+                    continue
                 if index + 1 < self.max_steps and hasattr(self.planner, "recover_step"):
                     self._recover(context, failure("verification", "Fixed acceptance checks did not pass", checks=checks))
                 continue
@@ -1014,11 +1304,14 @@ class TaskAgent:
                     raise ValueError("Research must inspect project state, not only system capabilities")
                 guard_writes(task, document["commands"], self.history[self.attempt_start:])
                 signatures = self._signatures(document["commands"])
-                if any(signature in mutations for signature in signatures):
-                    raise ValueError("Repeated identical mutation blocked; inspect state and revise the step")
+                duplicate = next((c for c in document['commands'] if is_mutating(c)
+                                  and command_key(c) in mutations), None)
+                if duplicate:
+                    raise ValueError("Repeated identical mutation blocked; inspect state and revise the step: "
+                                     + duplicate['id'] + " (" + duplicate['action'] + ")")
                 work_plan.allow_batch(self.active_plan, document["commands"])
             except ValueError as exc:
-                if bounded_plan:
+                if bounded_plan or scene:
                     return {'success': False, 'phase': 'preflight', 'error': str(exc)}
                 if not hasattr(self.planner, "recover_step"):
                     raise
@@ -1029,20 +1322,41 @@ class TaskAgent:
             verification_reserve = 0
             if signatures or self.changed:
                 probes = effective_criteria(self.criteria, self.probe_overrides)
-                probes += goal_probes(task) + persistence_probes(task, self.history) + dimension_probes(task, document['commands'], self.history)
+                probes += goal_probes(task) + persistence_probes(task, self.history, read_only=read_only) + dimension_probes(task, document['commands'], self.history)
                 verification_reserve = len({command_key(p["command"]) for p in probes}) + len((verify or {}).get("commands", []))
-                if requests_save(task):
+                if requests_save(task, read_only=read_only):
                     verification_reserve += sum(c['action'] in {'blueprint.create', 'material.create', 'material_instance.create',
                                                                'asset.create', 'asset.duplicate', 'blueprint.edit', 'material_instance.set_parameters'}
-                                                or c['action'] == 'level.create_primitive' and 'color' in c['arguments']
+                                                or c['action'] == 'level.open' and 'template' in c['arguments']
                                                 for c in document['commands'])
+                    verification_reserve += len({signature({k: c['arguments'].get(k)
+                                                            for k in ('color', 'metallic', 'roughness')})
+                                                 for c in document['commands']
+                                                 if c['action'] == 'level.create_primitive' and 'color' in c['arguments']})
             expanded_count = len(expand_document_recipes(document)[0]['commands'])
             if self.command_count + expanded_count * 2 + verification_reserve > self.max_commands:
-                raise RuntimeError("Task command budget exhausted")
+                remaining = self.max_commands - self.command_count
+                budget_reason = (f"Task command budget exhausted ({self.command_count}/{self.max_commands} used, "
+                                 f"{expanded_count * 2} needed for preflight and execution, "
+                                 f"{verification_reserve} reserved for verification)")
+                # The proposed batch has not run. Spend the reserve only on
+                # checks of committed state, never on a partial batch or Play.
+                if self.changed and phase == 'action' and not scene and self.criteria:
+                    current = (effective_criteria(self.criteria, self.probe_overrides) +
+                               goal_probes(task) + persistence_probes(task, self.history, read_only=read_only) +
+                               dimension_probes(task, history=self.history))
+                    cost = len({command_key(p['command']) for p in current})
+                    if (0 < cost <= remaining and not verify
+                            and not any(is_mutating(p['command']) for p in current)):
+                        final_proof = True
+                        continue
+                return {'success': False, 'phase': 'budget', 'error': budget_reason}
             preflight = self._submit(dict(document, dry_run=True), "preflight")
             if not preflight.get("success"):
                 self.history.append({"phase": "preflight", "document": document, "result": preflight})
                 self._persist()
+                if scene:
+                    return {'success': False, 'phase': 'preflight', 'error': 'Spatial preflight failed', 'result': preflight}
                 if bounded_plan and hasattr(self.planner, "recover_step") and index + 1 < self.max_steps:
                     bounded_plan = None
                 if bounded_plan:
@@ -1077,9 +1391,18 @@ class TaskAgent:
                     err = '; '.join(c.get('error', '') for c in result.get('commands', []) if c.get('error')) or 'Bounded plan execution failed'
                     return {'success': False, 'phase': 'action', 'error': err, 'result': result}
                 bounded_executed = True
-            if (result.get("success") and result.get("viewport_capture") and (bounded_plan or context.get("visual_correction") or requires_visual_review(task))
-                    and hasattr(self.planner, "review_viewport_capture")):
-                self._review_capture(task, result, document["commands"])
+            if scene and (not result.get('success') or any(c.get('skipped') for c in result['commands'])):
+                return {'success': False, 'phase': 'action', 'error': 'Scene batch incomplete', 'result': result}
+            if result.get("success") and signatures:
+                edited_since_check = True
+                milestone = bool(bounded_plan or (scene and scene.batches and scene.batches[0][2]))
+                if scene:
+                    scene.confirm(self)
+                self._review_capture(task, result, document["commands"], milestone=milestone)
+                if scene and visual_evidence(task, self.events)['status'] == 'failed':
+                    return {'success': False, 'phase': 'visual_verification',
+                            'error': visual_evidence(task, self.events)['reason']}
+                self._credit_progress(result, scene)
             phase = "action" if result.get("success") else "reconcile"
             final_proof = bool(self.step_count >= self.max_steps and phase == "action" and signatures)
             context["phase"] = phase
@@ -1143,16 +1466,97 @@ class TaskAgent:
         self._event({"kind": "clarification_requested", "question": question})
         return {"success": False, "phase": "clarification", "question": question}
 
-    def _review_capture(self, task, result, commands):
-        capture = result["viewport_capture"]
+    def _extend_steps(self, amount, scene, reason):
+        profile = getattr(self.planner, 'profile', {})
+        cap = profile.get('progress_step_cap', 20 if scene else 0)
+        limit = min(30, cap, self.max_steps + amount)
+        if self.max_steps >= limit or self.command_count + 3 > self.max_commands:
+            return
+        self.max_steps = limit
+        self._event({'kind': 'execution_budget_extended', 'limit': limit, 'reason': reason,
+                     'distinct_changes': len(self.progress_labels)})
+
+    def _credit_progress(self, result, scene):
+        if not result.get('success') or result.get('dry_run'):
+            return
+        identities = set()
+        for item in result.get('commands', []):
+            action = item.get('action')
+            if (not item.get('success') or item.get('skipped')
+                    or action in {'project.save', 'asset.save', 'blueprint.compile'}):
+                continue
+            data = item.get('data')
+            if not isinstance(data, dict):
+                data = {}
+            for path in item.get('changed_objects', []):
+                if not isinstance(path, str) or not path:
+                    continue
+                # Asset and package paths may alternate between commands.
+                target = path.casefold()
+                if ':' not in target:
+                    target = target.split('.', 1)[0]
+                identities.add(('object', target))
+                if action == 'blueprint.graph.add_node' and isinstance(data.get('node_guid'), str) and data['node_guid']:
+                    identities.add(('node', target, data['node_guid'].casefold()))
+                if action == 'blueprint.graph.connect' and all(
+                        isinstance(data.get(k), str) and data[k] for k in ('from', 'to')):
+                    identities.add(('link', target, data['from'].casefold(), data['to'].casefold()))
+        if not identities - self.progress_labels:
+            return
+        self.progress_labels.update(identities)
+        self._extend_steps(1, scene, 'mutation')
+
+    def _review_capture(self, task, result, commands, *, milestone=False):
+        capture = result.get("viewport_capture")
+        profile = getattr(self.planner, 'profile', {})
+        endpoint = getattr(self.planner, 'endpoint', None)
+        request = self.prompt_plan['task'] if self.prompt_plan else task
+        consent = image_sharing_allowed(request, endpoint or 'http://localhost', profile)
+        ready = bool(isinstance(capture, dict) and capture.get('image_path'))
         root = getattr(self.transport, "project_root", None)
-        if root and isinstance(capture, dict) and capture.get("image_path"):
+        if root and ready:
             expected = project_root(root) / "Saved/HarnessAudit" / ("viewport_" + result["run_id"] + ".png")
             if Path(capture["image_path"]).resolve() != expected:
-                return
-        review = self.planner.review_viewport_capture(task, capture, commands)
+                ready = False
+        policy = visual_review_policy(request, commands, profile=profile, milestone=milestone,
+                                      consent=consent, image_available=ready,
+                                      vision_available=hasattr(self.planner, 'review_viewport_capture'))
+        if not policy['requested']:
+            return
+        self._event({'kind': 'visual_review_policy', 'policy': policy})
+        if policy['status'] != 'ready':
+            return
+        prompt = task
+        if self.scene_program:
+            prompt += '\nEvaluate only the visible construction milestone listed in parts. Later groups may be unfinished.'
+        review = self.planner.review_viewport_capture(prompt, capture, commands)
         if review is not None:
             self._event({"kind": "viewport_vlm_review", "viewport_capture": capture, "review": review})
+            paths = capture.get('actor_paths', [])
+            reserve = getattr(self, 'scene_reserve', 0) or len(self.criteria) + 3
+            retry = (review.get('verdict') == 'uncertain' and profile.get('image_input') is True
+                     and paths and len(paths) <= 200 and 'level.inspect' in self.available_actions
+                     and self.command_count + 1 + reserve <= self.max_commands)
+            if retry and self._remaining() >= min(30, profile.get('timeout', 300)):
+                # The native capture is scoped to the same actors, with a higher
+                # perpendicular view. No new writes or unconstrained camera action.
+                alternate = self._submit({'commands': [{'id': 'visual_retry', 'action': 'level.inspect',
+                                                         'arguments': {'limit': 1}}],
+                                          'viewport_capture': {'actor_paths': paths, 'view': 1}}, 'visual_inspect')
+                second = alternate.get('viewport_capture') or {}
+                expected = (project_root(root) / 'Saved/HarnessAudit' /
+                            ('viewport_' + alternate['run_id'] + '.png')) if root else None
+                valid_path = bool(second.get('image_path') and expected and
+                                  Path(second['image_path']).resolve() == expected)
+                if (alternate.get('success') and valid_path and second.get('view') == 1
+                        and set(second.get('actor_paths', [])) == set(paths)
+                        and second.get('camera_location') != capture.get('camera_location')):
+                    followup = self.planner.review_viewport_capture(prompt, second, commands)
+                    if followup is not None:
+                        self._event({'kind': 'viewport_vlm_review', 'viewport_capture': second, 'review': followup})
+        else:
+            self._event({'kind': 'visual_review_policy', 'policy': dict(policy, status='unavailable',
+                         reason='No usable visual response or model image support.')})
 
     @staticmethod
     def _requirement_id(kind, reserved):
@@ -1171,12 +1575,19 @@ class TaskAgent:
             self._check_pause()
             try:
                 state = derive_state(task, self.events, self.criteria, context.get('phase'))
+                context['discovery'] = self.discovery.view(self.criteria)
                 context['control_state'] = {k: state[k] for k in ('basis', 'phase', 'remaining_checks', 'confirmed_changes', 'last_error', 'mutation_epoch', 'budgets_used', 'backend_revision', 'backends')}
-                cached = {**state['help_cache'], **context.get('known_help', {})}
-                names = {m['name'] for m in context['action_catalog']}
-                context['known_help'] = {query: tool_help(context['action_catalog'], query, context.get('phase', 'action'))
-                                         for query, value in cached.items() if not value.get('name') or value.get('name') in names}
+                phase = context.get('phase', 'action')
+                catalog = context['action_catalog']
+                context.update(tool_memory_context(self.tool_memory, catalog, phase))
+                context['known_help'].update({query: tool_help(catalog, query, phase)
+                                              for query, value in state['help_cache'].items() if not value.get('name')})
                 step = self._plan("next_step", task, context)
+                if isinstance(step, dict) and step.get('status') == 'help':
+                    query = str(step.get('help_query', '')).strip().casefold()
+                    if (query in context['known_help'] and context['known_help'][query].get('name')
+                            and query != (context.get('tool_help') or {}).get('name')):
+                        return step
                 return resolve_known_help(step, context['action_catalog'], context['known_help'], context.get('phase', 'action'), self._event)
             except PlanningFailure as exc:
                 self._recover(context, failure(getattr(exc, 'category', 'protocol'), exc))
@@ -1276,14 +1687,17 @@ class TaskAgent:
         self.probe_overrides = restore_probes(self.criteria, saved["events"], self.task, saved.get("probe_overrides"))
 
     def _provide_help(self, step, context, catalog, phase):
+        self._charge_discovery()
         if step.get("commands") != []:
             raise ValueError("Help steps require an empty commands array")
         result = tool_help(catalog, step.get("help_query"), phase)
         query = result.get('name') or ' '.join(step['help_query'].strip().casefold().split())
         known = context.setdefault('known_help', {})
-        if known.get(query) == result:
+        if known.get(query) == result and context.get('tool_help') == result:
             raise RecoveryStopped('Repeated known tool contract; no additional model/recovery request submitted')
         known[query] = result
         context["tool_help"] = result
+        self.tool_memory = restore_tool_memory(self.tool_memory, catalog, phase=phase,
+                                               events=[{'kind': 'tool_help', 'result': result}])
         self.history.append({"phase": "tool_help", "query": step["help_query"], "result": result})
         self._event({"kind": "tool_help", "query": query, "phase": phase, "result": result})

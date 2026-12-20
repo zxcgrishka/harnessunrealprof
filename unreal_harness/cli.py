@@ -11,6 +11,7 @@ from typing import Any, Callable, Sequence
 
 from .agent import AgentRun
 from .task_agent import TaskAgent
+from .model_profile import DEFAULTS as PROFILE_DEFAULTS
 from .permissions import MODES
 from .observability import redact
 from .hooks import Hooks
@@ -166,7 +167,7 @@ def make_parser() -> argparse.ArgumentParser:
         p.add_argument("--verify-json", help="Read-only verification document for tasks without automatic read-back")
         p.add_argument("--max-corrections", type=int, default=2, choices=range(3))
         p.add_argument("--llm-timeout", type=_positive_timeout, default=300.0, help="Timeout for each model request, separate from Unreal response timeout")
-        p.add_argument("--max-steps", type=int, choices=range(2, 31), default=8)
+        p.add_argument("--max-steps", type=int, choices=range(2, 31), default=PROFILE_DEFAULTS['max_steps'])
         p.add_argument("--max-commands", type=int, choices=range(1, 201), default=80)
         p.add_argument("--task-timeout", type=_positive_timeout, default=900.0)
         hook_options = p.add_mutually_exclusive_group()
@@ -222,11 +223,22 @@ def _confirm_high_risk(summary: dict[str, Any]) -> bool:
 
 def _proposal_text(proposal):
     lines = ["Пакет " + proposal["batch_id"][:12]]
+    if proposal.get("auto_save"):
+        lines.append("Автосохранение включено для изменённых пакетов.")
     for command in proposal["commands"]:
         prefix = "Изменение" if command["id"] in proposal["write_ids"] else "Чтение"
         lines.append(prefix + " · " + json.dumps(command, ensure_ascii=False))
     lines.extend("Проверка · " + c["description"] for c in proposal["criteria"])
     return "\n".join(lines)
+
+
+def _confirm_dirty_package(path):
+    print(f"При возобновлении обнаружены несохранённые изменения в {path}.", file=sys.stderr)
+    try:
+        return input("Разрешить редактирование и сохранение этого пакета вместе с текущими правками "
+                     "до конца этой попытки? [да/Нет] ").strip().casefold() in {"да", "д", "yes", "y"}
+    except EOFError:
+        return False
 
 
 def _confirm_batch(proposal):
@@ -313,6 +325,7 @@ def _human_summary(result: dict[str, Any]) -> str:
 
 
 def _chat(args, agent, verification):
+    from .prompt_plan import run_prompt, resume_prompt
     from .task_history import format_tasks, show_task, resolve_task_id
     from .session_control import request_pause
     session = args.session
@@ -376,9 +389,9 @@ def _chat(args, agent, verification):
                 task_id = resolve_task_id(args.project, parts[1])
                 if args.read_only and not load_task(args.project, task_id)["read_only"]:
                     raise ValueError("Read-only chat cannot resume a task that permits mutations")
-                result = agent.resume(task_id, answer=parts[2] if parts[0] == "/answer" and len(parts) == 3 else None)
+                result = resume_prompt(agent, task_id, answer=parts[2] if parts[0] == "/answer" and len(parts) == 3 else None)
             else:
-                result = agent.run(value if verb == "/plan" else task, read_only=args.read_only, verify=verification, session=session)
+                result = run_prompt(agent, value if verb == "/plan" else task, read_only=args.read_only, verify=verification, session=session)
         except KeyboardInterrupt:
             print("Task interrupted. Review its checkpoint and pending request before continuing.")
             return 130
@@ -426,7 +439,7 @@ def _confirm_actor_deletion(actor):
 
 
 def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., Any] = FileExecutionTransport,
-         result_callback=None, progress_callback=None, result_formatter=None) -> int:
+         result_callback=None, progress_callback=None, result_formatter=None, auto_save=False) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments or arguments[0] == "start":
         from .interactive import launch
@@ -449,6 +462,9 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             for key, flag, value in [('timeout', '--llm-timeout', args.llm_timeout), ('max_corrections', '--max-corrections', args.max_corrections)]:
                 if flag in explicit:
                     args.model_profile[key] = value
+        if args.command in {'ask', 'resume', 'chat'} and any(
+                arg.split('=', 1)[0] == '--max-steps' for arg in arguments):
+            args.model_profile = dict(args.model_profile or {}, progress_step_cap=args.max_steps)
         if args.command == "pause":
             from .session_control import request_pause
             print(json.dumps(request_pause(args.project, args.task_id)))
@@ -516,6 +532,11 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                 def progress_callback(event):
                     public = {key: value for key, value in event.items() if key not in {"payload", "response", "raw"}}
                     print(json.dumps(public, ensure_ascii=False), flush=True)
+            elif progress_callback is None and not args.json:
+                def progress_callback(event):
+                    if event["kind"] in {"prompt_plan", "prompt_progress"}:
+                        from .interactive import show_progress
+                        show_progress(event)
             approve = _confirm_batch if not (args.json or args.jsonl) and sys.stdin.isatty() else None
             if getattr(args, "approve_batch", None) is not None:
                 from .permissions import approve_once
@@ -538,13 +559,16 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                              project_instructions=not args.no_project_instructions, **policy_options) if args.single_pass else TaskAgent(transport, planner,
                     permissions=args.permissions, approve=approve, project_instructions=not args.no_project_instructions, **policy_options,
                     max_inspection_rounds=(args.model_profile or {}).get('max_inspection_rounds', 6),
-                    max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout, hooks=hooks, progress_callback=progress_callback)
+                    max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout,
+                    hooks=hooks, progress_callback=progress_callback, auto_save=auto_save,
+                    acknowledge_dirty=_confirm_dirty_package if approve is _confirm_batch else None)
+            from .prompt_plan import run_prompt, resume_prompt
             if args.command == "chat":
                 return _chat(args, agent, verification)
             if args.command == "resume":
-                result = agent.resume(args.task_id, answer=args.answer)
+                result = resume_prompt(agent, args.task_id, answer=args.answer)
             elif args.session:
-                result = agent.run(args.task, read_only=args.read_only, verify=verification, session=args.session)
+                result = run_prompt(agent, args.task, read_only=args.read_only, verify=verification, session=args.session)
             else:
                 if args.single_pass:
                     task = args.task
@@ -555,7 +579,7 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                             break
                         task += "\nUser clarification: " + result["clarification"]["answer"]
                 else:
-                    result = agent.run(args.task, read_only=args.read_only, verify=verification)
+                    result = run_prompt(agent, args.task, read_only=args.read_only, verify=verification)
             if result_callback:
                 result_callback(result)
             public_result = redact(result, (getattr(planner, "api_key", None), args.api_key))
