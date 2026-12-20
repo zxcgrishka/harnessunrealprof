@@ -21,15 +21,31 @@ def missing_explicit_capability(task, available):
     return None
 
 
+def forbids_play(task):
+    return bool(re.search(r"\b(?:без|не\s+(?:запуска\w*|использ\w*|проверя\w*)|without|"
+                          r"do not (?:start|run|use)|skip|no)\s+(?:\w+\s+){0,2}(?:play|pie)\b", task, re.I))
+
+
 def requests_play_verification(task):
-    return bool(re.search(r"\b(?:in|using|via|в|через)\s+(?:режиме\s+)?(?:play(?:\s+mode)?|pie)\b|\bplay\s+in\s+editor\b",
-                          task, re.IGNORECASE))
+    return not forbids_play(task) and bool(re.search(
+        r"\b(?:в|через|in|via|using|запусти\w*|запуска\w*|run|start|test|провер\w*)\s+"
+        r"(?:(?:режиме?|the|a|an|in|в)\s+){0,2}(?:play|pie)\b|"
+        r"\bplay\s+in\s+editor\b|\b(?:play|pie)[ -](?:тест\w*|test\w*)\b", task, re.I))
 
 
 def explicitly_read_only(task):
-    return any(phrase in task.casefold() for phrase in (
+    text = task.casefold()
+    if any(phrase in text for phrase in (
         'only read', 'read-only', 'read only', 'только чтение', 'ничего не меняй',
-        'не изменяй', 'без изменений'))
+        'ничего не изменяй', 'ничего не исправляй', 'только анализ', 'analysis only')):
+        return True
+    # A prohibition on one object may coexist with a positive creation request.
+    negative = r"\b(?:не (?:изменяй|меняй|исправляй)|без изменений|do not (?:change|modify|fix))\b"
+    if not re.search(negative, text):
+        return False
+    if re.search(negative + r"(?:\s+(?:проект|ничего|anything|the project))?\s*(?:$|[.!?])", text):
+        return True
+    return not re.search(r"\b(?:созда\w*|постро\w*|добав\w*|размест\w*|create|build|add|place)\b", text)
 
 
 def infer_read_only(task):
@@ -39,7 +55,9 @@ def infer_read_only(task):
     text = task.strip().casefold()
     if explicitly_read_only(text):
         return True
-    starts_read = re.match(r'^(read|inspect|show|list|verify|check|find|search|найди|найти|поищи|прочитай|прочитать|покажи|посмотри|осмотри|проверь|проверить)\b', text)
+    starts_read = re.match(r'^(read|inspect|show|list|verify|check|find|search|analy[sz]e|проанализируй|найди|найти|поищи|прочитай|прочитать|покажи|посмотри|осмотри|проверь|проверить)\b', text)
+    if re.match(r'^(?:не сохраняй|do not save)\b', text) and not re.search(r'[,;.]\s*\w', text):
+        return True
     writes = re.search(r'\b(create|spawn|place|duplicate|compile|build|edit|attach|set|modify|change|add|save|delete|remove|fix|move|rename|rotate|replace|'
                        r'размест\w*|дублир\w*|скомпилир\w*|постро\w*|созда\w*|сдела\w*|измен\w*|установ\w*|постав\w*|добав\w*|сохран\w*|исправ\w*|удал\w*|'
                        r'перемест\w*|переимен\w*|поверн\w*|замен\w*)\b', text)

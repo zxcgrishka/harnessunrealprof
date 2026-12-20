@@ -16,6 +16,51 @@ def execution(action='blueprint.create', args=None, data=None, **response):
 
 
 class PersistenceRequirementsTests(unittest.TestCase):
+    def test_auto_save_covers_created_asset_generated_material_and_exact_actor_world(self):
+        history = [execution('asset.create', data={'path': PATH, 'created': True},
+                             auto_saved_packages=['/Game/Examples/BP_Test'])]
+        self.assertEqual(persistence_errors(TASK, history), [])
+        material = '/Game/Materials/MI_Prim.MI_Prim'
+        history += [execution('level.create_primitive', {'shape': 'cube', 'actor_label': 'Cube'},
+                              {'actor_path': '/Game/Maps/Room.Room:PersistentLevel.Cube',
+                               'generated_material': material, 'color': [1, 0, 0, 1]},
+                              auto_saved_packages=['/Game/Maps/Room', '/Game/Materials/MI_Prim'])]
+        self.assertEqual(persistence_errors(TASK, history), [])
+
+    def test_auto_save_evidence_does_not_transfer_across_worlds_or_failed_writes(self):
+        history = [execution('level.create_primitive', data={'actor_path': '/Game/Old.Old:PersistentLevel.A'},
+                             auto_saved_packages=['/Game/Other']),
+                   execution('level.open', {'level': '/Game/New'}, {'world': '/Game/New.New', 'created': False}),
+                   execution('project.save', {'save_level': True}, {'level_saved': True})]
+        self.assertEqual(len(persistence_errors(TASK, history)), 1)
+        history.append(execution('asset.save', data={'packages_saved': ['/Game/Old']}))
+        self.assertEqual(persistence_errors(TASK, history), [])
+        history.append(execution('level.create_primitive', data={'actor_path': '/Game/Old.Old:PersistentLevel.B'},
+                                 success=False, auto_saved_packages=['/Game/Old']))
+        self.assertEqual(len(persistence_errors(TASK, history)), 1)
+
+    def test_later_write_invalidates_auto_save_and_unknown_world_does_not_inherit_it(self):
+        history = [execution('asset.create', data={'path': PATH, 'created': True},
+                             auto_saved_packages=['/Game/Examples/BP_Test']),
+                   execution('blueprint.edit', {'blueprint': PATH, 'save': False}, {'saved': False})]
+        self.assertTrue(persistence_errors(TASK, history))
+        history = [execution('project.inspect_state', data={'world': '/Game/Old.Old'}),
+                   execution('project.inspect_state', data={'world': '/Temp/Untitled.Untitled'}),
+                   execution('level.create_primitive', data={'actor_name': 'A'}, auto_saved_packages=['/Game/Old'])]
+        self.assertTrue(persistence_errors(TASK, history))
+
+    def test_created_map_requires_disk_check_but_loading_is_not_an_edit(self):
+        task = 'Создай карту и сохрани её. Шаблон не изменяй.'
+        for created in (True, False):
+            history = [execution('level.open', {'level': '/Game/Race'},
+                                 {'created': created, 'world': '/Game/Race.Race'})]
+            self.assertFalse(persistence_errors(task, history, read_only=False))
+            probes = persistence_probes(task, history, read_only=False)
+            self.assertEqual(len(probes), int(created))
+            if created:
+                self.assertEqual(probes[0]['command']['arguments']['asset'], '/Game/Race.Race')
+            self.assertFalse(persistence_probes(task, history, read_only=True))
+
     def test_explicit_english_and_russian_save_requests(self):
         for task in (TASK, 'Создай Blueprint и сохрани его.', 'Создать материал с сохранением на диск.',
                      'Create a Blueprint; ensure it is saved.', 'Создай ассет, он должен быть сохранён.',

@@ -16,6 +16,26 @@ from .execution import validate_response
 from .task_store import project_root
 
 
+def _process_error(clone, returncode):
+    """Keep actionable Unreal diagnostics before the temporary snapshot disappears."""
+    from .observability import redact
+    message = 'Reopen process failed with exit code ' + str(returncode)
+    errors = []
+    for path in (clone / 'Saved/Logs').glob('*.log'):
+        with path.open(encoding='utf-8-sig', errors='replace') as stream:
+            for line in stream:
+                match = re.search(r'\b(Log\w+: (?:Fatal error|Error): .+)', line)
+                if match:
+                    detail = redact(match.group(1).strip().replace(str(clone), '<snapshot>'))[:400]
+                    if detail not in errors:
+                        errors.append(detail)
+                        if len(errors) == 4:
+                            break
+        if len(errors) == 4:
+            break
+    return message + (' — ' + ' | '.join(errors) if errors else '')
+
+
 def _inventory(root):
     # Windows TEMP can use an 8.3 alias while resolved files use long names.
     root = root.resolve()
@@ -98,7 +118,8 @@ def verify_saved_state(project, criteria, history=(), *, editor=None, timeout=18
                 document['commands'].append(criterion['command'])
             (runtime / 'actions.json').write_text(json.dumps(document), encoding='utf8')
             maps = set()
-            needs_world = any(c['command']['action'].startswith('level.') for c in probes)
+            needs_world = any(c['command']['action'].startswith('level.') or
+                              c['command']['action'] == 'gameplay.inspect_level' for c in probes)
             def add_world(value):
                 if isinstance(value, str):
                     package = value.split(':', 1)[0].split('.', 1)[0]
@@ -112,6 +133,7 @@ def verify_saved_state(project, criteria, history=(), *, editor=None, timeout=18
                 if criterion['command']['action'] == 'level.inspect' and isinstance(value, dict):
                     add_world(value.get('path'))
             if needs_world:
+                targets = maps.copy()
                 for entry in history:
                     if entry.get('document', {}).get('dry_run'):
                         continue
@@ -119,6 +141,10 @@ def verify_saved_state(project, criteria, history=(), *, editor=None, timeout=18
                         if command.get('success') is not True or command.get('skipped'):
                             continue
                         data = command.get('data') or {}
+                        if command.get('action') == 'level.open':
+                            # Evidence before a successful switch describes the previous map.
+                            maps = targets.copy()
+                            add_world(data.get('world'))
                         if command.get('action') in ('gameplay.inspect_level', 'project.inspect_state'):
                             add_world(data.get('world'))
                         if command.get('action') == 'system.capabilities':
@@ -127,13 +153,28 @@ def verify_saved_state(project, criteria, history=(), *, editor=None, timeout=18
                 raise ValueError('Reopen criteria reference multiple maps')
             if needs_world and not maps:
                 raise ValueError('Level persistence verification needs an inspected saved world path')
-            args = [str(executable), str(clone / projects[0].name), *sorted(maps), '-run=pythonscript',
-                    '-script=' + executor.as_posix(), '-unattended', '-nop4', '-nosplash', '-NullRHI']
+            script = executor
+            if needs_world:
+                # The Python commandlet can start in Untitled even with a map
+                # argument. Load the snapshot explicitly before any assertions.
+                script = runtime / 'verify_world.py'
+                script.write_text(
+                    "import runpy, unreal\n"
+                    f"target = {next(iter(maps))!r}\n"
+                    "levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)\n"
+                    "if not levels.load_level(target):\n"
+                    "    raise RuntimeError('Cannot load saved map ' + target)\n"
+                    "world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()\n"
+                    "if not world or world.get_path_name().split('.')[0] != target:\n"
+                    "    raise RuntimeError('Wrong verification world for ' + target)\n"
+                    f"runpy.run_path({str(executor)!r}, run_name='__main__')\n", encoding='utf8')
+            args = [str(executable), str(clone / projects[0].name), '-run=pythonscript',
+                    '-script=' + script.as_posix(), '-unattended', '-nop4', '-nosplash', '-NullRHI']
             done = subprocess.run(args, cwd=clone, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   timeout=timeout, check=False,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             if done.returncode:
-                raise ValueError('Reopen process failed with exit code ' + str(done.returncode))
+                raise ValueError(_process_error(clone, done.returncode))
             result = json.loads((runtime / 'result.json').read_text(encoding='utf-8-sig'))
             validate_response(result, document)
             if result.get('changed_objects') or any(c.get('changed_objects') for c in result.get('commands', [])):

@@ -1,6 +1,6 @@
 """Executable task criteria fixed before project changes."""
 import re
-from .action_contract import check, obj, arr, STR, ANY, is_mutating, references, validate_document
+from .action_contract import check, obj, arr, STR, ANY, MAX_COMMANDS, is_mutating, references, validate_document
 from .verification import equivalent
 
 CRITERION_PATH_PATTERN = r"^(([A-Za-z_][A-Za-z0-9_]*|[0-9]+)(\.([A-Za-z_][A-Za-z0-9_]*|[0-9]+))*)?$"
@@ -12,7 +12,7 @@ CRITERION_SCHEMA = obj({"id": STR, "description": STR, "command": {"type": "obje
 PREPARATION_SCHEMA = obj({"status": {"enum": ["ready", "unsupported", "inspect", "clarify"]}, "goal": STR,
                           "reason": {"type": "string"}, "criteria": arr(CRITERION_SCHEMA, 0, 20),
                           "inspection": arr(obj({"id": STR, "action": STR, "arguments": {"type": "object"}},
-                                                ["id", "action", "arguments"]), 1, 3)},
+                                                ["id", "action", "arguments"]), 1, MAX_COMMANDS)},
                          ["status", "goal", "criteria"])
 
 
@@ -64,6 +64,14 @@ def validate_criteria(criteria, available, *, reference_ids=None, max_criteria=2
     return criteria
 
 
+def _asset_object_path(path):
+    if isinstance(path, str) and path.startswith("/") and "." not in path and ":" not in path:
+        name = path.rsplit("/", 1)[-1]
+        if name:
+            return path + "." + name
+    return path
+
+
 def evaluate_criteria(criteria, responses):
     checks = []
     indexed = {c['id']: (c, responses[i] if i < len(responses) else {}) for i, c in enumerate(criteria)}
@@ -96,9 +104,19 @@ def evaluate_criteria(criteria, responses):
         elif operator == 'present':
             passed = found  # A successfully read null property is still present.
         elif operator == "equals":
-            passed = found and equivalent(actual, expected)
+            comparable = expected
+            if criterion["command"]["action"] == "asset.inspect":
+                if criterion["path"] == "path":
+                    comparable = _asset_object_path(expected)
+                elif not criterion["path"] and isinstance(expected, dict) and "path" in expected:
+                    comparable = {**expected, "path": _asset_object_path(expected["path"])}
+            passed = found and (equivalent(actual, expected) or equivalent(actual, comparable))
         elif operator == "contains":
             passed = found and isinstance(actual, list) and any(equivalent(item, expected) for item in actual)
+            if (not passed and found and criterion['command']['action'] == 'blueprint.graph.inspect'
+                    and criterion['path'] == 'connections'):
+                from .comparisons import contains_graph_connection
+                passed = contains_graph_connection(command['data'], expected)
         elif operator in {"gte", "lte"}:
             passed = found and type(actual) in (int, float) and type(expected) in (int, float) and (actual >= expected if operator == "gte" else actual <= expected)
         outcome = {"id": criterion["id"], "description": criterion["description"], "success": bool(passed),

@@ -6,7 +6,7 @@ These helpers never infer an asset identity from a proposed destination.
 import re
 
 from .action_contract import is_mutating
-from .policy import explicitly_read_only, infer_read_only
+from .policy import infer_read_only
 
 
 _CREATES = {'asset.create', 'asset.duplicate', 'blueprint.create',
@@ -23,8 +23,12 @@ _NEGATED_SAVE = re.compile(
     r'|\b(?:сохранени\w*|сохранять|сохранить)\s+не\s+(?:нужно|требуется|надо|нуждается)\b', re.I)
 
 
-def requests_save(task):
-    if not isinstance(task, str) or explicitly_read_only(task) or infer_read_only(task):
+def forbids_save(task):
+    return bool(_NEGATED_SAVE.search(task))
+
+
+def requests_save(task, *, read_only=None):
+    if not isinstance(task, str) or (infer_read_only(task) if read_only is None else read_only):
         return False
     # Remove negated save requests rather than treating the word itself as intent.
     return bool(re.search(_SAVE, _NEGATED_SAVE.sub('', task), re.I))
@@ -37,7 +41,8 @@ def guard_writes(task, commands, history=()):
         action = command['action']
         args = command.get('arguments', {})
         if no_save:
-            implicit = action in _SAVING_CREATES | {'blueprint.edit', 'material_instance.set_parameters'}
+            implicit = (action in _SAVING_CREATES | {'blueprint.edit', 'material_instance.set_parameters'}
+                        or action == 'level.open' and 'template' in args)
             if (action in {'project.save', 'asset.save', 'object.call', 'backend.operation'} and is_mutating(command)
                     or args.get('save', implicit) is not False):
                 raise ValueError('Task forbids persistence; omit save commands and explicitly set save=false')
@@ -114,19 +119,70 @@ def _executions(history):
             yield command, args, data if isinstance(data, dict) else {}, response
 
 
-def _state(task, history):
+def pending_blueprint_compiles(criteria, history):
+    """Return edited targets whose requested compile status has not been established."""
+    expected = {}
+    for criterion in criteria:
+        command = criterion['command']
+        if command['action'] != 'blueprint.inspect' or criterion.get('operator') != 'equals':
+            continue
+        value = criterion.get('value')
+        path = criterion.get('path')
+        status = value.get('compile_status') if not path and isinstance(value, dict) else (
+            value if path == 'compile_status' else None)
+        target = command['arguments'].get('blueprint')
+        package = _package(target)
+        if package and status == 'BS_UP_TO_DATE':
+            expected[package.casefold()] = target
+    pending = {}
+    for command, args, data, reply in _executions(history):
+        action = command['action']
+        if not action.startswith('blueprint.') or not is_mutating(command):
+            continue
+        package = (_package(args.get('blueprint')) or '').casefold()
+        if package not in expected:
+            continue
+        if not reply.get('success') or action == 'blueprint.compile':
+            pending.pop(package, None)
+        elif action.startswith('blueprint.graph.') or action == 'blueprint.edit':
+            auto_saved = {(_package(p) or '').casefold() for p in reply.get('auto_saved_packages', [])}
+            if data.get('compiled') and (data.get('saved') or package in auto_saved):
+                pending.pop(package, None)
+            else:
+                pending[package] = expected[package]
+    return list(pending.values())
+
+
+def _state(task, history, read_only=None):
     """Return insertion-ordered package -> {path, saved} for created assets."""
-    if not requests_save(task):
+    if not requests_save(task, read_only=read_only):
         return {}
     assets = {}
+    current_world = None
     for command, args, data, response in _executions(history):
         action, success = command.get('action'), response.get('success') is True
+        world = data.get('world') or data.get('editor_world')
+        actor = data.get('actor_path') or data.get('path')
+        if not world and isinstance(actor, str) and ':' in actor:
+            world = actor
+        if success and isinstance(world, str):
+            current_world = _package(world)
+        auto_saved = {_package(path) for path in response.get('auto_saved_packages', [])
+                      if isinstance(path, str)} if success and isinstance(response.get('auto_saved_packages', []), list) else set()
+        auto_saved.discard(None)
+        # Native auto-save confirmations apply to packages by identity and only
+        # after this command succeeded. A later write resets that state below.
+        for package in auto_saved:
+            if package in assets:
+                assets[package]['saved'] = True
+            if '@level:' + package in assets:
+                assets['@level:' + package]['saved'] = True
         if action in _CREATES and success and data.get('created') is not False and not data.get('reused'):
             path = data.get('asset_path') or data.get('path')
             package = _package(path)
             if package:
-                assets[package] = {'path': path, 'saved': action in _SAVING_CREATES
-                                   and args.get('save', True) and data.get('saved') is not False}
+                assets[package] = {'path': path, 'saved': package in auto_saved or (action in _SAVING_CREATES
+                                   and args.get('save', True) and data.get('saved') is not False)}
             continue
         if action in _CREATES and success and (data.get('reused') or data.get('created') is False) and not data.get('updated'):
             continue  # Reusing an existing asset performs no new write.
@@ -138,8 +194,10 @@ def _state(task, history):
                     for path in data.get('asset_paths', []):
                         if _package(path) in assets:
                             assets[_package(path)]['saved'] = True
-                if args.get('save_level', not args.get('save_assets')) and data.get('level_saved') is True and '@level' in assets:
-                    assets['@level']['saved'] = True
+                if args.get('save_level', not args.get('save_assets')) and data.get('level_saved') is True:
+                    key = '@level:' + current_world if current_world else '@level'
+                    if key in assets:
+                        assets[key]['saved'] = True
             else:
                 # The native handler returns identities actually saved. Arguments
                 # alone cannot prove a particular requested package was saved.
@@ -148,17 +206,28 @@ def _state(task, history):
                 for path in saved:
                     if _package(path) in assets:
                         assets[_package(path)]['saved'] = True
+                    key = '@level:' + (_package(path) or '')
+                    if key in assets:
+                        assets[key]['saved'] = True
             continue
         if not is_mutating(command) or action in {"content.create_folder", "gameplay.verify_startup"}:
             continue
+        if action == 'level.open':
+            # Opening an existing map changes no package. Template creation
+            # saves the map natively. Verify that package independently below.
+            if success and data.get('created') and _package(data.get('world')):
+                assets[_package(data['world'])] = {'path': data['world'], 'saved': True}
+            continue
         if action.startswith('level.') or action == 'gameplay.set_mode':
             if not data.get('reused') or data.get('updated'):
-                assets['@level'] = {'path': 'current level', 'saved': False}
+                key = '@level:' + current_world if current_world else '@level'
+                assets[key] = {'path': current_world or 'current level', 'saved': success and current_world in auto_saved}
             generated = data.get('generated_material')
             if 'color' in data and not _package(generated):
                 assets['@material'] = {'path': 'unidentified generated material', 'saved': False}
             if _package(generated):
-                assets[_package(generated)] = {'path': generated, 'saved': data.get('material_saved') is True}
+                assets[_package(generated)] = {'path': generated, 'saved': success and (
+                    _package(generated) in auto_saved or data.get('material_saved') is True)}
             continue
         targets = [args.get(key) for key in ('asset', 'object', 'blueprint', 'material', 'material_instance')]
         targets += [data.get(key) for key in ('asset_path', 'path', 'blueprint', 'material_instance')]
@@ -174,22 +243,45 @@ def _state(task, history):
                 and args.get('save') is True))
             if success and action in {'material_instance.set_parameters', 'material.create'}:
                 saved = args.get('save', True) and data.get('saved') is not False
-            assets[package]['saved'] = saved
+            assets[package]['saved'] = saved or package in auto_saved
     return assets
 
 
-def persistence_probes(task, history):
+def persistence_probes(task, history, *, read_only=None):
     """Build acceptance criteria for an explicit RU/EN request to save creations."""
     return [
         {'id': f'host_persistence_{index}', 'description': 'Changed asset package exists on disk: ' + asset['path'],
          'command': {'id': f'host_persistence_probe_{index}', 'action': 'asset.inspect',
                      'arguments': {'asset': asset['path']}},
          'path': 'exists_on_disk', 'operator': 'equals', 'value': True}
-        for index, (package, asset) in enumerate(_state(task, history).items()) if not package.startswith('@')
+        for index, (package, asset) in enumerate(_state(task, history, read_only).items()) if not package.startswith('@')
     ]
 
 
-def persistence_errors(task, history):
+def persistence_errors(task, history, *, read_only=None):
     """Explain missing native save evidence for each creation's latest state."""
     return ['Explicit save request lacks successful save evidence after the latest change: ' + asset['path']
-            for asset in _state(task, history).values() if not asset['saved']]
+            for asset in _state(task, history, read_only).values() if not asset['saved']]
+
+
+def acceptance_snapshot(history):
+    """Keep archived checks separate from checks of the latest executed state."""
+    index = next((i for i in range(len(history) - 1, -1, -1)
+                  if history[i].get('phase') == 'acceptance'), None)
+    if index is None:
+        return [], False
+    checks = history[index].get('checks', [])
+    stale = False
+    for entry in history[index + 1:]:
+        document = entry.get('document') or {}
+        result = entry.get('result')
+        if not isinstance(result, dict):
+            result = {}
+        if ('preflight' in entry.get('phase', '') or document.get('dry_run') or result.get('dry_run')):
+            continue
+        responses = {r.get('id'): r for r in result.get('commands', [])}
+        if any(is_mutating(c) and not responses.get(c.get('id'), {}).get('skipped')
+               for c in document.get('commands', [])):
+            stale = True
+            break
+    return checks, stale

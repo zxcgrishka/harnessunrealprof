@@ -30,6 +30,9 @@ def review_batch(document, criteria, mode, approve, emit, *, plan=None):
         proposal["milestone"] = next((i["title"] for i in plan["items"] if i["status"] == "active"), None)
         proposal["plan_hash"] = signature(plan)
         proposal["batch_id"] = signature([commands, proposal["plan_hash"]])
+    if document.get("auto_save"):
+        proposal["auto_save"] = True
+        proposal["batch_id"] = signature([proposal["batch_id"], {"auto_save": True}])
     emit({"kind": "approval_requested", "mode": mode, "proposal": proposal})
     if mode != "review" or approve is None:
         raise ApprovalStop("approval_required", proposal)
@@ -51,6 +54,8 @@ def approve_once(state, batch_id):
         if signature(state.get("active_plan")) != expected["plan_hash"]:
             raise ValueError("Plan changed since approval was requested")
         signed = [signed, expected["plan_hash"]]
+    if expected.get("auto_save"):
+        signed = [signature(signed), {"auto_save": True}]
     if (report.get("phase") != "approval_required" or not batch_id
             or expected.get("batch_id") != batch_id or signature(signed) != batch_id):
         raise ValueError("Approval must match the pending task's full batch_id")

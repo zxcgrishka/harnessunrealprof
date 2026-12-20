@@ -8,7 +8,7 @@ import re
 
 
 def scene_requirement(task):
-    if not isinstance(task, str) or not re.search(r'\bbridge\b|мост\w*', task, re.I):
+    if not isinstance(task, str) or not re.search(r'\b(?:bridges?|мост(?:а|у|ом|е|ы|ов|ам|ами|ах)?)\b', task, re.I):
         return None
     label = r'[\w./:-]+'
     match = re.search(r'(?:between|между)\s+["\'«]?(' + label + r')["\'»]?\s+(?:and|и)\s+["\'«]?(' + label + r')', task, re.I)
@@ -42,7 +42,14 @@ def _overlap(a, b, axis, tolerance=1):
     return abs(a[0][axis] - b[0][axis]) <= a[1][axis] + b[1][axis] + tolerance
 
 
-def verify_goal(task, responses, history=()):
+def span_chain(program):
+    spans = [r for r in program['constraints'] if r['kind'] == 'connected'
+             and not r.get('closed') and len(r['labels']) >= 3
+             and not any(ch in r['labels'][0]+r['labels'][-1] for ch in '*?[')]
+    return spans[0]['labels'] if len(spans) == 1 else None
+
+
+def verify_goal(task, responses, history=(), *, program=None):
     requirement = scene_requirement(task)
     if not requirement:
         return []
@@ -57,6 +64,15 @@ def verify_goal(task, responses, history=()):
             if isinstance(data.get('actors'), list) and data.get('truncated') is False:
                 actors, complete = data['actors'], True
     error = None
+    # An ordered connected chain declares its two end supports explicitly.
+    # Resolve them only when the user has left the choice to the plan.
+    if not requirement['supports'] and program:
+        labels = span_chain(program)
+        if labels:
+            import fnmatch
+            requirement.update(supports=[labels[0], labels[-1]],
+                               deck_labels=[a['label'] for a in actors if a.get('label')
+                                            and any(fnmatch.fnmatchcase(a['label'], p) for p in labels[1:-1])])
     if not requirement['supports']:
         error = 'Bridge supports must be identified in the user goal before geometric acceptance'
     elif not complete:
@@ -75,7 +91,8 @@ def verify_goal(task, responses, history=()):
             right = supports[1][0][axis] - supports[1][1][axis]
             label = requirement.get('bridge_label')
             candidates = [a for a in actors if a not in [items[0] for items in selected]
-                          and (a.get('label') == label if label else bool(re.search(r'bridge|мост|deck|прол[её]т', a.get('label', ''), re.I)))]
+                          and (a.get('label') in requirement['deck_labels'] if 'deck_labels' in requirement
+                               else a.get('label') == label if label else bool(re.search(r'bridge|мост|deck|прол[её]т', a.get('label', ''), re.I)))]
             spans = []
             for actor in candidates:
                 bounds = _bounds(actor)

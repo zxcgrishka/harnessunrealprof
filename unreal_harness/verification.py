@@ -114,6 +114,8 @@ def build_verification(plan, executed):
                 uncovered.append(command["id"] + ": executor did not return an asset path")
                 continue
             probe_action, probe_args, expected = "asset.inspect", {"asset": path}, {"path": path}
+            if name == "asset.duplicate" and "lod0_triangles" in data:
+                expected["lod0_triangles"] = data["lod0_triangles"]
         elif name == "object.set":
             probe_action = "object.inspect"
             probe_args = {"object": args["object"], "properties": list(args["properties"])}
@@ -231,6 +233,8 @@ def evaluate_verification(result, checks):
                         valid = valid and component.get("static_mesh") == op["value"]
                     else:
                         valid = False
+                elif kind == "set_collision_profile":
+                    valid = valid and component.get("collision_profile_name", "").casefold() == op["profile"].casefold()
                 elif kind == "set_component_material":
                     materials, slot = component.get("materials", []), op.get("slot", 0)
                     valid = valid and len(materials) > slot and materials[slot] == op["material"]

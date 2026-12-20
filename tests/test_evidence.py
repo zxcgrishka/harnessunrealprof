@@ -19,6 +19,15 @@ def batch(commands, data, phase='research'):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_long_discovery_retains_distinct_queries_and_replaces_superseded_reads(self):
+        history = [batch([{'id': 'probe', 'action': 'object.describe',
+                           'arguments': {'object': '/Script/Test.Type' + str(i)}}],
+                         [{'properties': [{'name': 'field' + str(i)}]}]) for i in range(20)]
+        snapshots = recent_observations(history + history[1:2])
+        self.assertEqual(len(snapshots), 20)
+        self.assertEqual(snapshots[0]['result']['data']['properties'][0]['name'], 'field0')
+        self.assertEqual(snapshots[-1]['arguments']['object'], '/Script/Test.Type1')
+
     def test_handoff_preserves_user_center_beyond_shortened_task(self):
         previous = {'task_id': 'a' * 32, 'task': 'Создай платформу. ' * 80 +
                     '\nUser clarification: Используй центр основания X=-4000, Y=0, Z=0 сантиметров.'}
@@ -139,6 +148,20 @@ class EvidenceTests(unittest.TestCase):
             validate_document({'commands': [{'id': 'create', 'action': meta['name'], 'arguments': {'shape': shape, 'actor_label': 'Test'}}]})
         with self.assertRaises(ValueError):
             validate_document({'commands': [{'id': 'create', 'action': meta['name'], 'arguments': {'shape': 'arbitrary/path', 'actor_label': 'Test'}}]})
+
+    def test_asset_inspect_accepts_package_spelling_for_the_primary_object(self):
+        package = '/Game/Aurora/Materials/M_DarkTitanium'
+        criterion = {'id': 'saved', 'description': 'Saved asset', 'path': '',
+                     'command': {'id': 'read', 'action': 'asset.inspect', 'arguments': {'asset': package}},
+                     'operator': 'equals', 'value': {'path': package, 'exists_on_disk': True}}
+        data = {'path': package + '.M_DarkTitanium', 'exists_on_disk': True, 'package': package}
+        response = {'success': True, 'commands': [{'id': 'read', 'success': True, 'data': data}]}
+        self.assertTrue(evaluate_criteria([criterion], [response])[0]['success'])
+        self.assertTrue(evaluate_criteria([dict(criterion, path='path', value=package)], [response])[0]['success'])
+        data['exists_on_disk'] = False
+        self.assertFalse(evaluate_criteria([criterion], [response])[0]['success'])
+        data.update(path=package + '.DifferentObject', exists_on_disk=True)
+        self.assertFalse(evaluate_criteria([criterion], [response])[0]['success'])
 
     def test_integer_counts_require_exact_equality(self):
         criterion = {'id': 'count', 'description': 'Exact actor count', 'path': 'total',

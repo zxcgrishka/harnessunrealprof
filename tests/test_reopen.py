@@ -58,6 +58,25 @@ class ReopenTests(unittest.TestCase):
         self.assertFalse(result['success'])
         self.assertIn('changed', result['error'])
 
+    def test_child_error_overrides_success_envelope_and_preserves_diagnostics(self):
+        def execute(args, **kwargs):
+            self.run_child(args, **kwargs)
+            logs = Path(args[1]).parent / 'Saved/Logs'
+            logs.mkdir(parents=True)
+            error = 'LogStaticMesh: Error: Bad MeshDescription on /Game/Example.Mesh'
+            (logs / 'Test.log').write_text(
+                'LogInit: unrelated\n' + error + '\nLogInit: Display: ' + error +
+                '\nLogPython: Error: Bearer sensitive-token\n', encoding='utf8')
+            return types.SimpleNamespace(returncode=1)
+        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
+            result = verify_saved_state(self.root, self.criteria)
+        self.assertFalse(result['success'])
+        self.assertIn('exit code 1', result['error'])
+        self.assertEqual(result['error'].count('Bad MeshDescription on /Game/Example.Mesh'), 1)
+        self.assertNotIn('sensitive-token', result['error'])
+        self.assertNotIn('unrelated', result['error'])
+
     def test_no_mutations_or_unknown_map_are_dispatched(self):
         for action, args in [('project.save', {}), ('level.inspect', {})]:
             criteria = [dict(self.criteria[0], command={'id': 'check', 'action': action, 'arguments': args})]
@@ -78,13 +97,31 @@ class ReopenTests(unittest.TestCase):
                 patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
             self.assertFalse(verify_saved_state(self.root, self.criteria)['success'])
 
+    def test_gameplay_readback_reopens_switched_world(self):
+        criteria = [dict(self.criteria[0], command={'id': 'level', 'action': 'gameplay.inspect_level', 'arguments': {}})]
+        history = [{'result': {'commands': [
+            {'action': 'project.inspect_state', 'success': True, 'data': {'world': '/Game/Old.Old'}},
+            {'action': 'level.open', 'success': True, 'data': {'world': '/Game/Race.Race'}}]}}]
+        def execute(args, **kwargs):
+            script = Path(next(a[len('-script='):] for a in args if a.startswith('-script=')))
+            source = script.read_text(encoding='utf8')
+            self.assertIn("target = '/Game/Race'", source)
+            self.assertNotIn('/Game/Old', source)
+            self.assertIn('levels.load_level(target)', source)
+            return self.run_child(args, **kwargs)
+        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.reopen.subprocess.run', side_effect=execute) as child:
+            verify_saved_state(self.root, criteria, history)
+        child.assert_called_once()
+
     def test_world_from_inspection_and_capabilities(self):
         criteria = [dict(self.criteria[0], command={'id': 'level', 'action': 'level.inspect', 'arguments': {}})]
         for action, data in [('project.inspect_state', {'world': '/Game/Maps/Test.Test'}),
                              ('system.capabilities', {'editor_world': '/Game/Maps/Test.Test'})]:
             history = [{'result': {'commands': [{'action': action, 'success': True, 'data': data}]}}]
             def execute(args, **kwargs):
-                self.assertIn('/Game/Maps/Test', args)
+                script = Path(next(a[len('-script='):] for a in args if a.startswith('-script=')))
+                self.assertIn('/Game/Maps/Test', script.read_text(encoding='utf8'))
                 return self.run_child(args, **kwargs)
             with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
                     patch('unreal_harness.reopen.subprocess.run', side_effect=execute):

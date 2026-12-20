@@ -4,6 +4,46 @@ from . import action_contract
 from .action_contract import check
 
 
+def contains_graph_connection(graph, expected):
+    """Follow only engine conversions which preserve every input numeric value."""
+    from .verification import equivalent
+    if not isinstance(expected, dict) or set(expected) != {'from', 'to'}:
+        return False
+    if not all(isinstance(expected[key], dict) and expected[key] for key in ('from', 'to')):
+        return False
+    conversions = {
+        'Conv_IntToDouble': 'InInt', 'Conv_IntToInt64': 'InInt',
+        'Conv_FloatToDouble': 'InFloat',
+    }
+    nodes = {node.get('guid'): node for node in graph.get('nodes', []) if isinstance(node, dict)}
+    edges = [edge for edge in graph.get('connections', []) if isinstance(edge, dict)
+             and isinstance(edge.get('from'), dict) and isinstance(edge.get('to'), dict)]
+    pending = [edge for edge in edges if equivalent(edge['from'], expected['from'])]
+    visited = set()
+    while pending:
+        edge = pending.pop()
+        target = edge['to']
+        if equivalent(target, expected['to']):
+            return True
+        guid = target.get('guid')
+        if not guid or guid in visited:
+            continue
+        visited.add(guid)
+        node = nodes.get(guid, {})
+        input_name = conversions.get(node.get('function_name'))
+        if (not input_name or target.get('pin') != input_name
+                or node.get('owner_class') != '/Script/Engine.KismetMathLibrary'
+                or node.get('class') != '/Script/BlueprintGraph.K2Node_CallFunction'):
+            continue
+        pins = node.get('pins', [])
+        values = [p for p in pins if p.get('name') != 'self']
+        if (len(values) != 2 or not any(p.get('name') == input_name and p.get('direction') == 'input' for p in values)
+                or not any(p.get('name') == 'ReturnValue' and p.get('direction') == 'output' for p in values)):
+            continue
+        pending.extend(e for e in edges if e['from'].get('guid') == guid and e['from'].get('pin') == 'ReturnValue')
+    return False
+
+
 def result_hints(schema, prefix='', depth=0):
     """Compact path/type hints; [] denotes a numeric index, never JSONPath."""
     kind = schema.get('type', 'dynamic')
