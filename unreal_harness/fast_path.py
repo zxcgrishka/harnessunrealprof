@@ -260,7 +260,12 @@ def coverage_errors(task, criteria, observations=()):
     text = json.dumps(targets, ensure_ascii=False)
     actor_names = {name for path, actor in observed_play_actors(observations).items()
                    if path in actor_paths for name in play_actor_names(actor)} if actor_paths else set()
-    missing = [item for item in explicit_requirements(task)
+    from .map_choice import map_choice, resolved_text, selected_world_checked
+    choice = map_choice(task, observations)
+    required = task
+    if choice and selected_world_checked(choice, criteria):
+        required = resolved_text(task, choice)
+    missing = [item for item in explicit_requirements(required)
                if item not in actor_names and item not in checked_prefixes
                and not re.search(r'(?<!\w)' + re.escape(item) + r'(?!\w)', text)]
     if missing:

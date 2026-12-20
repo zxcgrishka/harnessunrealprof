@@ -112,7 +112,7 @@ class ModelCompatibilityTests(unittest.TestCase):
         self.assertIn('id', criterion_schema['required'])
         self.assertIn('command', criterion_schema['required'])
         messages = retry['messages']
-        self.assertFalse(any(m['role'] == 'assistant' for m in messages))
+        self.assertEqual(sum(m['role'] == 'assistant' for m in messages), 1)
         repair = json.loads(messages[-1]['content'])
         self.assertEqual({i['id'] for i in repair['issues']}, {'check_actors', 'check_movement_components'})
         self.assertEqual(repair['valid_forms'][0], {'path': 'actors', 'operator': 'contains', 'value': {'label': 'ExactLabel'}})
@@ -210,8 +210,8 @@ class ModelCompatibilityTests(unittest.TestCase):
         with patch.object(planner, "_request", side_effect=[response(bad), response(bad), response(good)]) as request:
             planner.next_step("inspect", self.context())
         last_messages = request.call_args.args[0]["messages"]
-        self.assertEqual(len(last_messages), 3)
-        self.assertTrue(all(message['role'] != 'assistant' for message in last_messages))
+        self.assertEqual(len(last_messages), 4)
+        self.assertEqual([json.loads(m['content']) for m in last_messages if m['role'] == 'assistant'], [bad])
         self.assertIn('validation_error', json.loads(last_messages[-1]['content']))
 
     def test_large_observations_are_bounded_without_modifying_original_or_hiding_omissions(self):
@@ -264,6 +264,36 @@ class ModelCompatibilityTests(unittest.TestCase):
     def context(self):
         return {"phase": "research", "action_catalog": describe_contract(["level.inspect"]),
                 "criteria": [], "history": [], "steps_remaining": 8, "read_only": False}
+
+    def test_racing_research_retries_generic_400_and_validates_the_reply(self):
+        body = b'{"error":{"message":"The request could not be processed. Please check the request parameters.","type":"invalid_request_error","code":"invalid_request"}}'
+        planner = OpenAICompatiblePlanner(model="racing-fallback", profile={"probe_schema": False})
+        step = {"status": "act", "reason": "Inspect the level", "commands": [
+            {"id": "level", "action": "level.inspect", "arguments": {}}]}
+        invalid = copy.deepcopy(step)
+        invalid["commands"][0]["action"] = "unknown.action"
+        rejected = HTTPError("http://fixture", 400, "Bad Request", {}, BytesIO(body))
+        with patch.object(planner, "_request", side_effect=[
+                rejected, response(invalid), response(step), response({})]) as request:
+            result = planner.next_step("Создай гонки", self.context())
+            planner._request_safe({"messages": []}, {}, output_schema={"type": "object", "properties": {}})
+        sent = [call.args[0] for call in request.call_args_list]
+        self.assertEqual([p["response_format"]["type"] for p in sent],
+                         ["json_schema", "json_object", "json_object", "json_schema"])
+        self.assertEqual(sent[0]["messages"][1:], sent[1]["messages"][1:])
+        self.assertIn("Required output JSON Schema", sent[1]["messages"][0]["content"])
+        self.assertEqual(result["commands"], step["commands"])
+        self.assertEqual(planner.metrics["fallbacks"], 1)
+
+    def test_generic_bad_request_on_both_formats_does_not_disable_schema(self):
+        body = b'{"error":{"message":"Please check the request parameters.","type":"invalid_request_error","code":"invalid_request"}}'
+        planner = OpenAICompatiblePlanner(model="racing-error", profile={"probe_schema": False})
+        errors = [HTTPError("http://fixture", 400, "Bad Request", {}, BytesIO(body)) for _ in range(2)]
+        with patch.object(planner, "_request", side_effect=errors) as request:
+            with self.assertRaisesRegex(ProviderError, "HTTP 400"):
+                planner.next_step("Создай гонки", self.context())
+        self.assertEqual(request.call_count, 2)
+        self.assertFalse(planner._format_rejections)
 
     def test_recorded_gemma_missing_id_is_repaired_and_format_rejection_is_remembered(self):
         step = {"status": "act", "reason": "Inspect the current level before creating a simplified racing game.",

@@ -15,7 +15,18 @@ def signature(value):
 
 
 def command_key(command):
-    return signature({'action': command['action'], 'arguments': command.get('arguments', {})})
+    args = command.get('arguments', {})
+    if command['action'] == 'blueprint.compile' and isinstance(args, dict):
+        target = _package_key(args.get('blueprint'))
+        if target:
+            args = {'save': False, **args, 'blueprint': target}
+    return signature({'action': command['action'], 'arguments': args})
+
+
+def _package_key(path):
+    if isinstance(path, str) and path.startswith('/Game/'):
+        return path.split(':', 1)[0].split('.', 1)[0].casefold()
+    return None
 
 
 def semantic_result(result):
@@ -66,11 +77,48 @@ def capability_view(catalog, phase='action', read_only=False, selected=(), compa
     return result
 
 
+def preferred_actions(catalog, task):
+    """Find direct operations for a requested outcome within the supplied catalog.
+
+    This only selects contracts. Argument generation, prerequisites and write
+    permission remain the responsibility of the regular planning/execution path.
+    """
+    available = {m['name'] for m in catalog}
+    text = task.casefold()
+    explicit = [name for name in sorted(available) if name in text]
+    # Explicit native names outrank inferred alternatives. A named backend or
+    # reflection call is also intentional, so leave that selection intact.
+    if explicit:
+        return explicit
+    creates = re.search(r'\b(?:creat\w*|build\w*|construct\w*|spawn\w*|place\w*|add\w*|'
+                        r'созда\w*|постро\w*|размест\w*|расстав\w*|добав\w*|собер\w*)\b', text)
+    candidates = []
+    if creates:
+        geometry = re.search(r'\b(?:cubes?|spheres?|cylinders?|cones?|planes?|primitives?|'
+                             r'roads?|tracks?|guardrails?|barriers?|platforms?|columns?|stairs?|'
+                             r'куб\w*|сфер\w*|цилиндр\w*|конус\w*|плоскост\w*|примитив\w*|'
+                             r'трасс\w*|дорож\w*|огражден\w*|барьер\w*|платформ\w*|колонн\w*|лестниц\w*)\b', text)
+        # A specific mesh/Blueprint or spline describes its own construction
+        # mechanism. Do not silently substitute primitive geometry for it.
+        specified_asset = re.search(r'\b(?:blueprint|spline|landscape|skeletal|static\s*mesh|'
+                                    r'сплайн\w*|ландшафт\w*|блюпринт\w*)\b', text)
+        if geometry and not specified_asset:
+            candidates.append('level.create_primitive')
+        if re.search(r'\b(?:folders?|directories|папк\w*|каталог\w*)\b', text):
+            candidates.append('content.create_folder')
+        if re.search(r'\b(?:materials?|материал\w*)\b', text) and not geometry:
+            candidates.append('material.create')
+    return [name for name in candidates if name in available]
+
+
 def resolve_selection(catalog, selected, *, task='', criteria=(), known=(), read_only=False, limit=6):
     """Expand a router subset from canonical metadata; never grant permissions."""
     by_name = {m['name']: m for m in catalog}
-    chosen = [name for name in known if name in by_name]
-    roots = [ACTION_METADATA[name] for name in sorted(set(selected) | set(known)) if name in ACTION_METADATA]
+    preferred = preferred_actions(read_catalog(catalog) if read_only else catalog, task)
+    direct_dependencies = [name for action in preferred for name in ACTION_METADATA.get(action, {}).get('discovery', [])
+                           if name in by_name]
+    chosen = list(preferred) + direct_dependencies + [name for name in known if name in by_name]
+    roots = [ACTION_METADATA[name] for name in sorted(set(selected) | set(known) | set(preferred)) if name in ACTION_METADATA]
     # Resolve prerequisites BEFORE filtering by phase: selected mutations may be
     # temporarily absent from catalog but their permitted inspections must remain.
     dependencies = []
@@ -218,8 +266,8 @@ def strategy_key(decision):
 
 
 def completed_mutations(events):
-    """Keep confirmed writes, and saves only for the current revision."""
-    requests, writes, saves = {}, set(), set()
+    """Keep structural writes permanent and finalization scoped to the written packages."""
+    requests, writes, saves, compiles = {}, set(), {}, {}
     for event in events:
         if event.get('kind') == 'unreal_request':
             doc = event['document']
@@ -227,17 +275,38 @@ def completed_mutations(events):
                 requests[doc.get('run_id')] = doc['commands']
         elif event.get('kind') == 'unreal_response':
             commands = requests.pop(event.get('request_id'), [])
-            outcomes = {c['id']: c for c in event['result'].get('commands', [])}
+            result = event['result']
+            if result.get('dry_run'):
+                continue
+            outcomes = {c['id']: c for c in result.get('commands', [])}
             for cmd in commands:
                 reply = outcomes.get(cmd['id'], {})
                 if not is_mutating(cmd) or reply.get('skipped'):
                     continue
-                if reply.get('success') is False and not reply.get('changed_objects'):
+                key = command_key(cmd)
+                if result.get('execution_status') == 'unknown' or reply.get('success') is not True:
+                    if (result.get('execution_status') == 'unknown' or reply.get('success') is not False
+                            or reply.get('changed_objects')):
+                        writes.add(key)
                     continue
+                args = cmd.get('arguments', {})
+                data = reply.get('data') if isinstance(reply.get('data'), dict) else {}
+                targets = {_package_key(path) for path in reply.get('changed_objects', [])}
+                if cmd['action'].startswith('blueprint.'):
+                    targets.add(_package_key(data.get('blueprint') or args.get('blueprint')))
+                targets.discard(None)
                 if cmd['action'] in {'project.save', 'asset.save'}:
-                    saves.add(command_key(cmd))
+                    saves[key] = {_package_key(p) for field in ('assets', 'asset_paths', 'packages', 'package_paths')
+                                  for p in args.get(field, []) if _package_key(p)}
+                elif cmd['action'] == 'blueprint.compile':
+                    compiles[key] = targets
+                    saves = {k: paths for k, paths in saves.items() if paths and not targets.intersection(paths)}
                 else:
-                    writes.add(command_key(cmd))
-                    saves.clear()
+                    writes.add(key)
+                    if data.get('reused') and not data.get('updated'):
+                        continue
+                    compiles = {k: paths for k, paths in compiles.items() if not targets.intersection(paths)}
+                    saves = {k: paths for k, paths in saves.items() if paths and not targets.intersection(paths)}
     # A missing reply never authorizes replay.
-    return writes | saves | {command_key(c) for batch in requests.values() for c in batch if is_mutating(c)}
+    return writes | set(saves) | set(compiles) | {
+        command_key(c) for batch in requests.values() for c in batch if is_mutating(c)}

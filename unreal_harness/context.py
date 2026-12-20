@@ -15,6 +15,11 @@ PRIORITIES = {'catalog': 90, 'available_mutations': 90, 'inspection_tools': 90,
               'workflow_skills': 50, 'tool_directory': 20, 'examples': 10}
 
 
+def context_limits(profile):
+    window = min(profile['context_budget'], profile.get('server_context') or profile['context_budget'])
+    return window, max(profile['response_reserve'], profile['max_output_tokens'])
+
+
 class ContextBudgetExceeded(ValueError):
     def __init__(self, snapshot):
         self.snapshot = snapshot
@@ -82,8 +87,7 @@ class ContextManager:
         except (ValueError, TypeError):
             context = {}
         original = copy.deepcopy(context)
-        window = min(profile['context_budget'], profile.get('server_context') or profile['context_budget'])
-        reserve = max(profile['response_reserve'], profile['max_output_tokens'])
+        window, reserve = context_limits(profile)
         omitted = []
 
         def tokens():
@@ -101,9 +105,38 @@ class ContextManager:
             if context.get('previous_task'):
                 context['previous_task'] = self.summarize_previous(context['previous_task'])
             if context.get('stage') == 'criteria' and isinstance(context.get('catalog'), list):
+                schema = (request.get('response_format') or {}).get('json_schema', {}).get('schema', {})
+                variants = schema.get('$defs', {}).get('probe_command', {}).get('oneOf', [])
+                typed_probes = {name for variant in variants
+                                if 'arguments' in variant.get('properties', {})
+                                for name in variant['properties'].get('action', {}).get('enum', [])}
                 for probe in context['catalog']:
-                    if isinstance(probe, dict) and probe.get('result_fields'):
+                    if not isinstance(probe, dict):
+                        continue
+                    for field in ('required_arguments', 'arguments', 'result_fields'):
+                        if probe.get(field) in ([], {}):
+                            probe.pop(field)
+                    fields = probe.get('result_fields')
+                    if fields:
                         probe.pop('description', None)
+                    if isinstance(fields, dict):
+                        # A child such as actors[].label already describes its
+                        # enclosing object. Keep array paths for contains checks.
+                        parents = {path.rpartition('.')[0] for path in fields if '.' in path}
+                        for parent in parents:
+                            if fields.get(parent) == 'object' and parent.endswith('[]'):
+                                del fields[parent]
+                    # Only drop duplicated hints when the response grammar still
+                    # supplies that command's argument contract to the model.
+                    if probe.get('name') in typed_probes:
+                        probe.pop('arguments', None)
+                        probe.pop('required_arguments', None)
+                    elif isinstance(probe.get('arguments'), dict):
+                        # Use the same scalar shorthand as result_fields. Retain
+                        # enums, bounds and nested argument schemas verbatim.
+                        for name, spec in probe['arguments'].items():
+                            if isinstance(spec, dict) and set(spec) == {'type'}:
+                                probe['arguments'][name] = spec['type']
             # Explicit policy protects task, fixed criteria, command schemas and identity.
             for key in sorted(context, key=self._priority):
                 if tokens() + reserve <= window:

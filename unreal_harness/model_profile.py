@@ -11,9 +11,11 @@ DEFAULTS = {
     'debug_raw': False, 'runtime_id': 'unspecified',
     'probe_schema': True, 'stream': False, 'api_style': 'chat', 'oauth_account': None, 'compact_threshold': None,
     'automatic_discovery': True,
+    'progress_step_cap': 30,
+    'visual_review': 'auto', 'image_input': None, 'image_sharing': None,
     'server_kind': 'openai_compatible',
     'send_temperature': True, 'token_limit_parameter': 'max_tokens',
-    'max_steps': 8, 'max_commands': 80, 'task_timeout': 900.0, 'unreal_timeout': 120.0,
+    'max_steps': 16, 'max_commands': 80, 'task_timeout': 900.0, 'unreal_timeout': 120.0,
     'reasoning_parameter': None, 'reasoning_value': None,
 }
 
@@ -23,6 +25,13 @@ def profile(values=None):
     if not isinstance(values, dict) or set(values) - set(DEFAULTS):
         raise ValueError('Unknown model profile settings')
     result = dict(DEFAULTS, **values)
+    if type(result['progress_step_cap']) is not int or not 0 <= result['progress_step_cap'] <= 30:
+        raise ValueError('progress_step_cap must be between 0 and 30')
+    if result['visual_review'] not in {'auto', 'off', 'required'}:
+        raise ValueError('visual_review must be auto, off or required')
+    for key in ('image_input', 'image_sharing'):
+        if result[key] is not None and type(result[key]) is not bool:
+            raise ValueError(key + ' must be boolean or null')
     if result['api_style'] not in ('chat', 'responses'):
         raise ValueError('api_style must be chat or responses')
     threshold = result['compact_threshold']

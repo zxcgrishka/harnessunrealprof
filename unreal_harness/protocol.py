@@ -128,9 +128,11 @@ def criteria_errors(criteria, available, task, observations=(), known_classes=()
     return issues[:8]
 
 
-def step_schema(command, memory=False, team=False):
+def step_schema(command, memory=False, team=False, *, discovery=True):
     variants = []
     for status in ("act", "finish", "unsupported", "help", "clarify", "update_plan", *(("recall",) if memory else ()), *(("team",) if team else ())):
+        if not discovery and status in {'help', 'recall'}:
+            continue
         properties = {"status": {"const": status}, "reason": {"type": "string"},
                       "commands": {"type": "array", "maxItems": 20 if status == "act" else 0,
                                    "items": command if status == "act" else {}}}

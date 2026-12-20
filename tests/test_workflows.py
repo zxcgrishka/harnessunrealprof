@@ -2,7 +2,9 @@ import copy
 import json
 import types
 import unittest
+from io import BytesIO
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import test_executor_contract as executor_tests
 from unreal_harness.action_contract import describe_contract, validate_document, DISCOVERY, check
@@ -16,6 +18,23 @@ from unreal_harness.verification import build_verification, evaluate_verificatio
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_criteria_json_fallback_accepts_inspection_without_goal(self):
+        task = 'Build a platform using M_DarkTitanium'
+        planner = OpenAICompatiblePlanner(model='fixture-criteria-union', max_corrections=0, profile={'probe_schema': False})
+        context = {'action_catalog': describe_contract(['asset.search', 'level.create_primitive']),
+                   'phase': 'research', 'history': [], 'read_only': False}
+        rejected = HTTPError('http://fixture', 400, 'invalid schema', {},
+                             BytesIO(b"Invalid schema: 'oneOf' is not permitted"))
+        inspection = {'status': 'inspect', 'criteria': [], 'inspection': [
+            {'action': 'asset.search', 'arguments': {'path': '/Game', 'query': 'M_DarkTitanium'}}]}
+        reply = {'choices': [{'message': {'content': json.dumps(inspection)}, 'finish_reason': 'stop'}]}
+        with patch.object(planner, '_request', side_effect=[rejected, reply]) as request:
+            result = planner.prepare_task(task, context)
+        self.assertEqual(result['goal'], task)
+        self.assertEqual(result['inspection'][0]['id'], 'command_1')
+        self.assertEqual([call.args[0]['response_format']['type'] for call in request.call_args_list],
+                         ['json_schema', 'json_object'])
+
     def test_playable_outcome_routes_to_runtime_verification_before_authoring(self):
         planner = OpenAICompatiblePlanner(model='fixture', max_corrections=0, profile={'probe_schema': False})
         task = 'Создай шутер'

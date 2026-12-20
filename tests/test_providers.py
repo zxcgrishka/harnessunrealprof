@@ -55,6 +55,31 @@ class ProviderContractTests(unittest.TestCase):
         OpenAICompatiblePlanner.CAPABILITY_CACHE.clear()
         OpenAICompatiblePlanner.FORMAT_REJECTION_CACHE.clear()
 
+    def test_access_check_unavailable_retries_same_model_request(self):
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model='test')
+        error = HTTPError('http://fixture', 503, 'Unavailable', {'Retry-After': '3'},
+                          BytesIO(b'{"error":"access check unavailable"}'))
+        events = []
+        planner.trace_callback = events.append
+        with patch('unreal_harness.providers.time.sleep') as wait, \
+                patch.object(planner, '_request', side_effect=[error, {'choices': []}]) as request:
+            planner._request_safe({'messages': []}, {})
+        self.assertEqual(wait.call_count, 3)
+        self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+        self.assertEqual(planner.metrics['requests'], 2)
+        self.assertEqual([e['attempt'] for e in events if e['kind'] == 'model_service_retry'], [1])
+
+    def test_service_retries_are_bounded_by_attempts_and_deadline(self):
+        for deadline, expected in ((None, 3), (0, 1)):
+            planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model='test')
+            planner.task_deadline = deadline
+            errors = [HTTPError('http://fixture', 503, 'Unavailable', {}, BytesIO(b'busy')) for _ in range(3)]
+            with patch('unreal_harness.providers.time.sleep'), \
+                    patch.object(planner, '_request', side_effect=errors) as request:
+                with self.assertRaisesRegex(ProviderError, 'HTTP 503'):
+                    planner._request_safe({'messages': []}, {})
+            self.assertEqual(request.call_count, expected)
+
     def test_falls_back_to_json_object_when_server_rejects_schema(self):
         planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model="test")
         unsupported = HTTPError(
@@ -68,6 +93,19 @@ class ProviderContractTests(unittest.TestCase):
         retry_format = request.call_args_list[1].args[0]["response_format"]
         self.assertEqual(retry_format["type"], "json_object")
         self.assertEqual(request.call_args_list[0].args[0]["response_format"]["json_schema"]["schema"]["properties"]["commands"]["items"]["oneOf"][0]["properties"]["action"]["enum"], ["level.inspect"])
+
+    def test_short_prompt_uses_typed_task_plan_and_repairs_duplicates(self):
+        planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model='test')
+        tasks = [{'title': 'Найди центр платформы', 'access': 'read'},
+                 {'title': 'Создай ядро над центром платформы', 'access': 'write'}]
+        replies = [{'choices': [{'message': {'content': json.dumps({'tasks': titles})}}]}
+                   for titles in ([tasks[0], tasks[0]], tasks)]
+        with patch.object(planner, '_request', side_effect=replies) as request:
+            result = planner.plan_tasks('Добавь ядро', {'read_only': False, 'single_outcome': False})
+        self.assertEqual(result, tasks)
+        self.assertEqual(request.call_count, 2)
+        schema = request.call_args.args[0]['response_format']['json_schema']['schema']
+        self.assertEqual(schema['required'], ['tasks'])
 
     def test_valid_plan_accepts_ordered_dependencies(self):
         OpenAICompatiblePlanner.validate_plan(
