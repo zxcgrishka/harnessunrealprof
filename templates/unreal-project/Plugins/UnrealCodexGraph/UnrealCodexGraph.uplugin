@@ -3,7 +3,7 @@
   "Version": 1,
   "VersionName": "0.1.0",
   "FriendlyName": "Unreal Codex Graph",
-  "Description": "UE 5.8 Blueprint graph authoring bridge and scoped Enhanced Input lifecycle support.",
+  "Description": "Blueprint and UMG authoring, runtime state transitions, local UI and Enhanced Input.",
   "Category": "Scripting",
   "CreatedBy": "unreal-codex-harness contributors",
   "EnabledByDefault": true,
@@ -11,6 +11,11 @@
   "IsBetaVersion": true,
   "Plugins": [{ "Name": "EnhancedInput", "Enabled": true }],
   "Modules": [
+    {
+      "Name": "UnrealCodexGameplay",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    },
     {
       "Name": "UnrealCodexInput",
       "Type": "Runtime",
