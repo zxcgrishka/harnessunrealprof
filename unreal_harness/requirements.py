@@ -9,9 +9,9 @@ from .action_contract import is_mutating
 from .policy import infer_read_only
 
 
-_CREATES = {'asset.create', 'asset.duplicate', 'blueprint.create',
+_CREATES = {'asset.create', 'asset.duplicate', 'blueprint.create', 'blueprint.widget.create',
             'material.create', 'material_instance.create'}
-_SAVING_CREATES = {'blueprint.create', 'material.create', 'material_instance.create'}
+_SAVING_CREATES = {'blueprint.create', 'blueprint.widget.create', 'material.create', 'material_instance.create'}
 _SAVE = (r'\b(?:save|saving|persist|сохрани(?:те|ть)?|сохраня(?:й(?:те)?|ть)|'
          r'сохранени(?:е|я|ем))\b|\b(?:ensure|make\s+sure)\b[^.!?;]*\bsaved\b|'
          r'\b(?:должен|должна|должно|должны)\s+быть\s+сохран[её]н\w*\b')
@@ -41,7 +41,8 @@ def guard_writes(task, commands, history=()):
         action = command['action']
         args = command.get('arguments', {})
         if no_save:
-            implicit = (action in _SAVING_CREATES | {'blueprint.edit', 'material_instance.set_parameters'}
+            implicit = (action in _SAVING_CREATES | {'blueprint.edit', 'blueprint.widget.edit',
+                                                     'blueprint.state.configure', 'material_instance.set_parameters'}
                         or action == 'level.open' and 'template' in args)
             if (action in {'project.save', 'asset.save', 'object.call', 'backend.operation'} and is_mutating(command)
                     or args.get('save', implicit) is not False):

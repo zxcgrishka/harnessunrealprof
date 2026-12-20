@@ -1,5 +1,26 @@
 # Как модель знакомится с harness
 
+## UMG, состояния и проверка в Play
+
+После обновления нативного плагина проверьте `system.capabilities`. Поле `widget_component` содержит класс для вывода интерфейса, `state_component` — класс автомата состояний. Набор доступных шагов Play зависит от установленной версии.
+
+1. Создайте Widget Blueprint через `blueprint.widget.create`. В `blueprint.widget.edit` добавьте корневую панель, затем дочерние элементы с уникальными именами. Операции `add`, `set`, `reparent` и `remove` применяются к копии дерева. Проверьте иерархию, свойства, слоты и результат компиляции через `blueprint.widget.inspect`.
+2. Через `blueprint.edit` добавьте компонент `HarnessWidgetComponent` локальному контроллеру или актору. В `widget_class` передайте ссылку на сгенерированный класс виджета с суффиксом `_C`. Для управления из графа доступны `ShowWidget`, `HideWidget` и `SetLabel`. При использовании Pawn учитывайте момент назначения контроллера.
+3. В `blueprint.state.configure` передайте Blueprint актора, имя компонента, начальное состояние и переходы. Для замены существующих правил явно задайте `conflict_mode=update`. Каждая пара состояния и сигнала уникальна. Один переход на состояние может иметь таймер в секундах. При срабатывании таймера условия проверяются один раз. Флаги можно требовать, запрещать, устанавливать и сбрасывать. Проверьте правила через `blueprint.state.inspect`.
+4. В игровом графе вызывайте `SendSignal` и обрабатывайте `OnStateChanged`. Для проверки через `gameplay.verify_startup` задайте текущий мир, классы GameMode и Pawn и массив `steps`. Например, для актора с уникальным тегом Device и переходом Idle → Active по сигналу Activate подойдёт такой массив.
+
+```json
+[
+  {"kind":"assert_state","target":{"tag":"Device"},"component_name":"Lifecycle","properties":{"current_state":"Idle"}},
+  {"kind":"invoke_event","target":{"tag":"Device"},"component_name":"Lifecycle","event":"SendSignal","arguments":{"Signal":"Activate"},"accepted":true,"effects":[{"target":{"tag":"Device"},"component_name":"Lifecycle","properties":{"current_state":"Active","transition_count":1}}]},
+  {"kind":"assert_widget","widget_class":"/Game/UI/WBP_Status.WBP_Status_C","widget_name":"Label","text":"Online","visibility":"Visible","in_viewport":true}
+]
+```
+
+Событие вызывается один раз. Проверка эффектов повторяется до успеха или тайм-аута. Для отложенного перехода используйте `wait_state` с `timeout`. Для отклонённого сигнала задайте `accepted=false` и проверьте неизменность состояния и счётчика. Для проверки реальной привязки ввода применяйте `input_action` и отдельно проверяйте эффект. Вызов события сам по себе привязку ввода не проверяет.
+
+Проверка виджета читает свойства именованного элемента и присутствие владельца в игровом окне. Она не устанавливает, перекрыт ли элемент другими слоями. Создание анимаций UMG и привязок через Designer отдельными командами не поддерживается.
+
 ## Обнаружение свойств и проверка Blueprint
 
 При подготовке агент может читать доступные описания подсистем через `backend.capabilities` и `backend.describe` независимо от первоначального выбора инструментов. Действуют ограничения проекта и лимит запросов на исследование.

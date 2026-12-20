@@ -261,6 +261,18 @@ def runtime_interfaces(context, *, selected=None):
     data = context.get('capabilities') or {}
     available = {m['name'] for m in context.get('action_catalog', [])}
     interfaces = {}
+    if selected and 'blueprint.widget.edit' in available and any(name.startswith('blueprint.widget.') for name in selected):
+        interfaces['umg'] = (
+            'Create the Widget Blueprint, add one root then children, inspect widgets and slots. '
+            'Use assert_widget with the generated _C class and a named child in Play.')
+        if data.get('widget_component'):
+            interfaces['umg'] += (' For a local HUD add ' + data['widget_component'] +
+                                  ' via blueprint.edit, set widget_class to the generated class. Use ShowWidget, HideWidget, SetLabel.')
+    if selected and 'blueprint.state.configure' in available and any(name.startswith('blueprint.state.') for name in selected):
+        interfaces['states'] = (
+            'Configure an actor component, inspect rules, connect SendSignal and OnStateChanged. '
+            'In Play invoke_event SendSignal with arguments {"Signal":"Activate"}, component_name, accepted, '
+            'and effects checking current_state and transition_count. Use wait_state for timers.')
     if context.get('phase') == 'action' and 'blueprint.graph.add_event_input' in available:
         interfaces['event_parameters'] = (
             'blueprint.graph.add_event_input adds a typed parameter to an existing Custom Event. '

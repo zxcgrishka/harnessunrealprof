@@ -288,6 +288,27 @@ Parameter maps are optional. Parameter names must exist in the parent material. 
 {"id":"params","action":"material_instance.set_parameters","arguments":{"material_instance":"/Game/AI/Materials/MI_IronDark.MI_IronDark","scalar":{"Roughness":0.4},"vector":{"Tint":[0.1,0.12,0.15,1.0]},"static_switch":{"UseDetail":true}}}
 ```
 
+## `blueprint.widget.create`
+
+Create a Widget Blueprint under /Game with folder, name and optional save. Use conflict_mode=reuse only for the existing Widget Blueprint at this path.
+
+## `blueprint.widget.edit`
+
+Pass blueprint, operations and optional save (default true). Operations add, set, reparent and remove work on a staged tree. Add the root without parent, then children by name. Use native class paths, e.g. /Script/UMG.VerticalBox, /Script/UMG.TextBlock. Use properties for the widget, slot for its panel slot, is_variable for graph access. Remove detaches the subtree.
+
+## `blueprint.widget.inspect`
+
+Pass blueprint. Verify root, compile_status and widgets containing name, class, parent, children, properties, slot and is_variable. Use gameplay.verify_startup assert_widget to verify an instance in Play.
+
+## `blueprint.state.configure`
+
+Pass blueprint, component_name, initial_state and transitions [{source,signal,target}]. Optional initial_flags and rule fields required_flags, blocked_flags, set_flags, clear_flags, delay (seconds). Unique source/signal pairs, one positive timer per source. Replacing rules requires conflict_mode=update. Compile and save by default. Call SendSignal on the component in Play.
+
+## `blueprint.state.inspect`
+
+Read blueprint and component_name. Inspect the declared initial_state, initial_flags, transitions, terminal_states and compile_status. Verify actual transitions through Play using assert_state, wait_state or invoke_event with observable effects.
+
+
 ## `blueprint.create`
 
 Existing Blueprints are never replaced, even if `replace_existing` is supplied.

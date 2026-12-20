@@ -50,7 +50,8 @@ def validate_criteria(criteria, available, *, reference_ids=None, max_criteria=2
             raise ValueError("Acceptance criteria require unconditional available read-only actions or an isolated Play check")
         if play_verification:
             steps = command["arguments"].get("steps", [])
-            if steps and not any(step["kind"].startswith("assert_") for step in steps):
+            if steps and not any(step["kind"].startswith("assert_") or step["kind"] in {"wait_state", "invoke_event"}
+                                 for step in steps):
                 raise ValueError("Play acceptance with runtime steps requires at least one behavior assertion")
         relation = criterion.get('compare_to')
         if relation:

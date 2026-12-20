@@ -2820,6 +2820,822 @@
       }
     },
     {
+      "name": "blueprint.state.configure",
+      "mutates": true,
+      "mutating": true,
+      "description": "Add a per-actor state machine or replace its rules with conflict_mode=update. One timed rule per source, one rule per source/signal.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "component_name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "initial_state": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "initial_flags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+            },
+            "minItems": 0,
+            "maxItems": 64
+          },
+          "transitions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "signal": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "target": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "delay": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 86400
+                },
+                "required_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                },
+                "blocked_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                },
+                "set_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                },
+                "clear_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                }
+              },
+              "required": [
+                "source",
+                "signal",
+                "target"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 256
+          },
+          "save": {
+            "type": "boolean"
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "blueprint",
+          "component_name",
+          "initial_state",
+          "transitions"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "blueprint_state_configure",
+        "action": "blueprint.state.configure",
+        "arguments": {
+          "blueprint": "/Game/BP_Device",
+          "component_name": "Lifecycle",
+          "initial_state": "Idle",
+          "transitions": [
+            {
+              "source": "Idle",
+              "signal": "Activate",
+              "target": "Active"
+            }
+          ]
+        }
+      },
+      "workflow": "blueprints",
+      "discovery": [
+        "blueprint.inspect",
+        "blueprint.state.inspect"
+      ],
+      "verification_actions": [
+        "blueprint.state.inspect",
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Add a per-actor state machine or replace its rules with conflict_mode=update. One timed rule per source, one rule per source/signal.",
+        "required_arguments": [
+          "blueprint",
+          "component_name",
+          "initial_state",
+          "transitions"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "blueprint.state.inspect",
+      "mutates": false,
+      "mutating": false,
+      "description": "Read configured state machine transitions, flags, terminal states and component identity on an Actor Blueprint.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "component_name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "blueprint",
+          "component_name"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "blueprint_state_inspect",
+        "action": "blueprint.state.inspect",
+        "arguments": {
+          "blueprint": "/Game/BP_Device",
+          "component_name": "Lifecycle"
+        }
+      },
+      "workflow": "blueprints",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "component_name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "initial_state": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "initial_flags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "transitions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "signal": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "target": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "delay": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 86400
+                },
+                "required_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                },
+                "blocked_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                },
+                "set_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                },
+                "clear_flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                }
+              },
+              "required": [
+                "source",
+                "signal",
+                "target"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "terminal_states": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "compile_status": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Read configured state machine transitions, flags, terminal states and component identity on an Actor Blueprint.",
+        "required_arguments": [
+          "blueprint",
+          "component_name"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "blueprint.widget.create",
+      "mutates": true,
+      "mutating": true,
+      "description": "Create a UMG Widget Blueprint. Build its widget tree with blueprint.widget.edit.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "replace_existing": {
+            "const": false
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          },
+          "save": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "folder",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "blueprint_widget_create",
+        "action": "blueprint.widget.create",
+        "arguments": {
+          "folder": "/Game/UI",
+          "name": "WBP_Status"
+        }
+      },
+      "workflow": "blueprints",
+      "discovery": [
+        "asset.search"
+      ],
+      "verification_actions": [
+        "blueprint.widget.inspect",
+        "asset.inspect"
+      ],
+      "discovery_probes": [
+        {
+          "action": "asset.search",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Create a UMG Widget Blueprint. Build its widget tree with blueprint.widget.edit.",
+        "required_arguments": [
+          "folder",
+          "name"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "blueprint.widget.edit",
+      "mutates": true,
+      "mutating": true,
+      "description": "Edit and compile the UMG tree. First add a root without parent. Use /Script/UMG.* classes, widget properties and slot fields.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {
+                      "const": "add"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "class": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/"
+                    },
+                    "parent": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "properties": {
+                      "type": "object"
+                    },
+                    "slot": {
+                      "type": "object"
+                    },
+                    "is_variable": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "name",
+                    "class"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {
+                      "const": "set"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "properties": {
+                      "type": "object"
+                    },
+                    "slot": {
+                      "type": "object"
+                    },
+                    "is_variable": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "name"
+                  ],
+                  "additionalProperties": false,
+                  "anyOf": [
+                    {
+                      "required": [
+                        "properties"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "slot"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "is_variable"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {
+                      "const": "reparent"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "parent": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "slot": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "name",
+                    "parent"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {
+                      "const": "remove"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 200
+          },
+          "save": {
+            "type": "boolean"
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "blueprint",
+          "operations"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "blueprint_widget_edit",
+        "action": "blueprint.widget.edit",
+        "arguments": {
+          "blueprint": "/Game/UI/WBP_Status",
+          "operations": [
+            {
+              "operation": "add",
+              "name": "Panel",
+              "class": "/Script/UMG.VerticalBox"
+            },
+            {
+              "operation": "add",
+              "name": "Label",
+              "class": "/Script/UMG.TextBlock",
+              "parent": "Panel",
+              "properties": {
+                "Text": "Ready"
+              },
+              "is_variable": true
+            }
+          ]
+        }
+      },
+      "workflow": "blueprints",
+      "discovery": [
+        "blueprint.widget.inspect",
+        "object.describe"
+      ],
+      "verification_actions": [
+        "blueprint.widget.inspect",
+        "asset.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Edit and compile the UMG tree. First add a root without parent. Use /Script/UMG.* classes, widget properties and slot fields.",
+        "required_arguments": [
+          "blueprint",
+          "operations"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "blueprint.widget.inspect",
+      "mutates": false,
+      "mutating": false,
+      "description": "Read the actual UMG root, widgets, hierarchy, widget properties, panel slots and compile status.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "blueprint"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "blueprint_widget_inspect",
+        "action": "blueprint.widget.inspect",
+        "arguments": {
+          "blueprint": "/Game/UI/WBP_Status"
+        }
+      },
+      "workflow": "blueprints",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "success": {
+            "type": "boolean"
+          },
+          "compile_status": {
+            "type": "string",
+            "minLength": 1
+          },
+          "root": {
+            "type": "string"
+          },
+          "widgets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "parent": {
+                  "type": "string"
+                },
+                "children": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0,
+                  "maxItems": 2000
+                },
+                "properties": {
+                  "type": "object"
+                },
+                "is_variable": {
+                  "type": "boolean"
+                },
+                "slot": {
+                  "type": "object",
+                  "properties": {
+                    "class": {
+                      "type": "string"
+                    },
+                    "properties": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Read the actual UMG root, widgets, hierarchy, widget properties, panel slots and compile status.",
+        "required_arguments": [
+          "blueprint"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
       "name": "content.create_folder",
       "mutates": true,
       "mutating": true,
@@ -3296,6 +4112,401 @@
             "type": "array",
             "items": {
               "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "assert_state"
+                    },
+                    "target": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "game_mode",
+                            "pawn"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "actor_path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^/"
+                            }
+                          },
+                          "required": [
+                            "actor_path"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "component_name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "properties": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "maxProperties": 32,
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target",
+                    "properties"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "wait_state"
+                    },
+                    "target": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "game_mode",
+                            "pawn"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "actor_path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^/"
+                            }
+                          },
+                          "required": [
+                            "actor_path"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "component_name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "properties": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "maxProperties": 32,
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target",
+                    "properties",
+                    "timeout"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "invoke_event"
+                    },
+                    "target": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "game_mode",
+                            "pawn"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "actor_path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^/"
+                            }
+                          },
+                          "required": [
+                            "actor_path"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "event": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "component_name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "arguments": {
+                      "type": "object",
+                      "maxProperties": 32,
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "effects": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "target": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "game_mode",
+                                  "pawn"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "tag": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "tag"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "actor_path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^/"
+                                  }
+                                },
+                                "required": [
+                                  "actor_path"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "component_name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                          },
+                          "properties": {
+                            "type": "object",
+                            "minProperties": 1,
+                            "maxProperties": 32,
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "target",
+                          "properties"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1,
+                      "maxItems": 16
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target",
+                    "event",
+                    "effects"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "assert_widget"
+                    },
+                    "widget_class": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/Game(?:/|$)"
+                    },
+                    "widget_name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "visibility": {
+                      "enum": [
+                        "Visible",
+                        "Collapsed",
+                        "Hidden",
+                        "HitTestInvisible",
+                        "SelfHitTestInvisible"
+                      ]
+                    },
+                    "in_viewport": {
+                      "type": "boolean"
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "widget_class",
+                    "widget_name"
+                  ],
+                  "additionalProperties": false,
+                  "anyOf": [
+                    {
+                      "required": [
+                        "text"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "visibility"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "in_viewport"
+                      ]
+                    }
+                  ]
+                },
                 {
                   "type": "object",
                   "properties": {

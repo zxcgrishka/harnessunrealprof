@@ -125,7 +125,7 @@ def validate_authority(document, authority):
             if not actor or actor not in policy['allowed_actor_paths']:
                 raise ValueError('Authority denies actor write without an explicitly allowed exact actor_path')
             targets = [actor]
-        elif action in {'asset.create', 'material.create', 'material_instance.create', 'blueprint.create'}:
+        elif action in {'asset.create', 'material.create', 'material_instance.create', 'blueprint.create', 'blueprint.widget.create'}:
             targets = [args.get('folder', '').rstrip('/') + '/' + args.get('name', '')]
         elif action == 'asset.duplicate':
             targets = [args.get('destination')]
@@ -183,7 +183,7 @@ def validate_write_baseline(document, baseline, authority=None):
         if not isinstance(args, dict) or '$ref' in args:
             raise ValueError('Unresolved write arguments with pre-existing unsaved packages')
         paths = []
-        if command['action'] in {'asset.create', 'material.create', 'material_instance.create', 'blueprint.create'}:
+        if command['action'] in {'asset.create', 'material.create', 'material_instance.create', 'blueprint.create', 'blueprint.widget.create'}:
             if not all(isinstance(args.get(key), str) for key in ('folder', 'name')):
                 raise ValueError('Unresolved creation target with pre-existing unsaved packages')
             paths.append(args['folder'].rstrip('/') + '/' + args['name'])

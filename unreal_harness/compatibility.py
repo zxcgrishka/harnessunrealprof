@@ -38,6 +38,13 @@ def runtime_catalog(capabilities, names, describe):
         catalog = [m for m in catalog if
                    (m['name'] != 'graph.describe_node' or m['arguments_schema']['properties']['kind']['enum'])
                    and (m['name'] != 'blueprint.graph.add_node' or m['arguments_schema']['properties']['node']['anyOf'])]
+    if capabilities.get('behavior_bridge_available') is False:
+        for meta in catalog:
+            if meta['name'] == 'gameplay.verify_startup':
+                items = meta['arguments_schema']['properties']['steps']['items']
+                items['anyOf'] = [v for v in items['anyOf'] if v['properties']['kind']['const']
+                                  not in {'invoke_event', 'assert_widget'}]
+                narrowed = True
     local_schemas = {m['name']: m['arguments_schema'] for m in catalog} if narrowed else None
     fingerprint = capabilities.get('contract_fingerprint')
     can_describe = names is not None and 'system.describe_actions' in names
@@ -74,6 +81,8 @@ def runtime_catalog(capabilities, names, describe):
         remote_args = remote.get('arguments_schema')
         if meta['name'] == 'blueprint.edit':
             local, remote_args = _shared_operations(local, remote_args)
+        if meta['name'] == 'gameplay.verify_startup':
+            local, remote_args = _shared_operations(local, remote_args, 'steps')
         if meta['name'] == 'asset.duplicate' and isinstance(remote_args, dict):
             fields = remote_args.get('properties')
             if isinstance(fields, dict) and fields.get('source') in local['properties']['source']['anyOf']:
@@ -121,11 +130,11 @@ def _shared_operation(left, right):
     return _shared_arguments(left, right)
 
 
-def _shared_operations(local, remote):
+def _shared_operations(local, remote, field='operations'):
     """Intersect compatible operation variants, preserving all array constraints."""
     try:
-        local_items = local['properties']['operations']['items']
-        remote_items = remote['properties']['operations']['items']
+        local_items = local['properties'][field]['items']
+        remote_items = remote['properties'][field]['items']
         variants = remote_items['anyOf']
     except (KeyError, TypeError):
         return local, remote
@@ -134,7 +143,10 @@ def _shared_operations(local, remote):
     shared = []
     for variant in local_items['anyOf']:
         for candidate in variants:
-            common = _shared_operation(variant, candidate)
+            if field == 'steps':
+                common = variant if variant == candidate else None
+            else:
+                common = _shared_operation(variant, candidate)
             if common is not None:
                 shared.append(common)
                 break
@@ -142,7 +154,7 @@ def _shared_operations(local, remote):
         return local, remote
     local, remote = copy.deepcopy(local), copy.deepcopy(remote)
     for schema in (local, remote):
-        schema['properties']['operations']['items']['anyOf'] = shared
+        schema['properties'][field]['items']['anyOf'] = shared
     return local, remote
 
 

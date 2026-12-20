@@ -1146,6 +1146,88 @@ def execute_create_blueprint(arguments):
     }
 
 
+def finish_authoring(blueprint, arguments):
+    status, diagnostics = compile_blueprint_checked(blueprint)
+    save = arguments.get('save', True)
+    if save:
+        require(unreal.EditorAssetLibrary.save_loaded_asset(blueprint, False), 'Could not save Blueprint', 'save_failed')
+    return dict(compiled=True, compile_status=status, compile_diagnostics=diagnostics, saved=save)
+
+
+def execute_widget_create(arguments):
+    folder = validate_game_path(arguments['folder'])
+    name = validate_name(arguments['name'])
+    package = folder + '/' + name
+    if unreal.EditorAssetLibrary.does_asset_exist(package):
+        require(conflict_mode(arguments) != 'fail', 'Widget Blueprint already exists', 'conflict')
+        asset = unreal.load_asset(package)
+        require(isinstance(asset, unreal.WidgetBlueprint), 'Expected a Widget Blueprint', 'type_mismatch')
+        return dict(asset_path=object_path(asset), created=False, reused=True)
+    factory = unreal.WidgetBlueprintFactory()
+    asset = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, folder, unreal.WidgetBlueprint, factory)
+    require(asset is not None, 'Widget Blueprint creation failed')
+    mark_changed(asset)
+    return dict(asset_path=object_path(asset), generated_class_path=object_path(asset) + '_C',
+                created=True, **finish_authoring(asset, arguments))
+
+
+def execute_widget_tree(arguments):
+    asset = unreal.load_asset(validate_game_path(asset_package_path(arguments['blueprint'])))
+    require(isinstance(asset, unreal.WidgetBlueprint), 'Expected a Widget Blueprint', 'type_mismatch')
+    bridge = unreal.UnrealCodexWidgets
+    if 'operations' in arguments:
+        result = parse_graph_result(bridge.apply(object_path(asset), json.dumps(arguments['operations'], ensure_ascii=False)))
+        mark_changed(asset)
+        return dict(blueprint=object_path(asset), root=result['root'], widget_count=len(result['widgets']),
+                    **finish_authoring(asset, arguments))
+    result = parse_graph_result(bridge.inspect(object_path(asset)))
+    result['compile_status'] = blueprint_status_name(asset.get_editor_property('status'))
+    return result
+
+
+def execute_state_machine(arguments):
+    bp = unreal.load_asset(validate_game_path(asset_package_path(arguments['blueprint'])))
+    require(isinstance(bp, unreal.Blueprint), 'Expected an Actor Blueprint', 'type_mismatch')
+    require(isinstance(unreal.get_default_object(bp.generated_class()), unreal.Actor), 'State requires an Actor Blueprint')
+    name = validate_name(arguments['component_name'])
+    subsystem, root, components, handles = get_blueprint_components(bp)
+    component = find_component(components, name)
+    if component is not None:
+        require(isinstance(component, unreal.HarnessStateComponent), 'Existing component is not a state machine')
+    if 'transitions' in arguments:
+        if component is not None:
+            require(conflict_mode(arguments) == 'update', 'Updating existing state rules requires conflict_mode=update', 'conflict')
+        rules = []
+        for row in arguments['transitions']:
+            rule = unreal.HarnessTransition()
+            for key, value in row.items():
+                rule.set_editor_property(key, value)
+            rules.append(rule)
+        mark_changed(bp)
+        if component is None:
+            add_component(bp, subsystem, root, components, handles, {
+                'component_name': name, 'component_type': unreal.HarnessStateComponent.static_class().get_path_name()})
+            component = components[name]
+        component.modify()
+        component.set_editor_properties(dict(initial_state=arguments['initial_state'],
+                                             initial_flags=arguments.get('initial_flags', []), transitions=rules))
+        return dict(blueprint=object_path(bp), component_name=name, **finish_authoring(bp, arguments))
+    require(component is not None, 'State component not found', 'component_not_found')
+    rows = []
+    for rule in component.get_editor_property('transitions'):
+        row = {k: str(rule.get_editor_property(k)) for k in ('source', 'signal', 'target')}
+        row['delay'] = rule.get_editor_property('delay')
+        for key in ('required_flags', 'blocked_flags', 'set_flags', 'clear_flags'):
+            row[key] = list(map(str, rule.get_editor_property(key)))
+        rows.append(row)
+    sources = {r['source'].casefold() for r in rows}
+    return dict(blueprint=object_path(bp), component_name=name,
+                initial_state=str(component.get_editor_property('initial_state')),
+                initial_flags=list(map(str, component.get_editor_property('initial_flags'))), transitions=rows,
+                terminal_states=sorted({r['target'] for r in rows if r['target'].casefold() not in sources}),
+                compile_status=blueprint_status_name(bp.get_editor_property('status')))
+
+
 def configure_simple_material(material, arguments, clear_existing=False):
     base_color = make_linear_color(
         arguments.get("base_color"), [0.18, 0.20, 0.22, 1.0]
@@ -2352,10 +2434,78 @@ def find_play_actor(world, selector):
     return actor
 
 
+def play_state_target(world, step):
+    selector = step["target"]
+    if isinstance(selector, dict):
+        target = find_play_actor(world, selector)
+    else:
+        target = (unreal.GameplayStatics.get_player_pawn(world, 0) if selector == "pawn"
+                  else unreal.GameplayStatics.get_game_mode(world))
+    require(target is not None, "Play target unavailable", "play_target_unavailable")
+    if "component_name" in step:
+        components = [c for c in target.get_components_by_class(unreal.ActorComponent)
+                      if c.get_name() == step["component_name"]]
+        require(len(components) == 1, "Expected exactly one named Play component", "component_not_found")
+        target = components[0]
+    return target
+
+
+def observe_play_state(world, specification):
+    target = play_state_target(world, specification)
+    values = {}
+    for name in specification["properties"]:
+        actual = target.get_editor_property(name)
+        if isinstance(actual, (unreal.Name, unreal.Text)):
+            actual = str(actual)
+        require(actual is None or type(actual) in (bool, int, float, str),
+                "State checks require scalar properties", "unsupported_play_property")
+        require(type(actual) is not float or math.isfinite(actual), "Nonfinite state property", "unsupported_play_property")
+        values[name] = actual
+    expected = specification["properties"]
+    passed = all((type(values[k]) is type(v) or
+                  (type(values[k]) in (int, float) and type(v) in (int, float))) and values[k] == v
+                 for k, v in expected.items())
+    return dict(target=object_path(target), properties=values, expected=expected, passed=passed)
+
+
+def observe_play_widget(world, step):
+    cls = unreal.load_class(None, step["widget_class"])
+    require(cls is not None and isinstance(unreal.get_default_object(cls), unreal.UserWidget),
+            "Expected a UserWidget generated class", "invalid_widget_class")
+    widgets = unreal.WidgetLibrary.get_all_widgets_of_class(world, cls, False)
+    candidates = []
+    for owner in widgets:
+        widget = unreal.UnrealCodexBehavior.find_named_widget(owner, step["widget_name"])
+        if widget is not None:
+            candidates.append((owner, widget))
+    if not candidates:
+        return dict(kind="assert_widget", passed=False, actual={"found": False})
+    require(len(candidates) == 1, "Expected exactly one matching runtime widget", "widget_not_unique")
+    owner, widget = candidates[0]
+    actual = {}
+    if "text" in step:
+        require(hasattr(widget, "get_text"), "Widget has no readable text", "widget_text_unavailable")
+        actual["text"] = str(widget.get_text())
+    if "visibility" in step:
+        visibility = widget.get_visibility()
+        names = {"VISIBLE": "Visible", "COLLAPSED": "Collapsed", "HIDDEN": "Hidden",
+                 "HIT_TEST_INVISIBLE": "HitTestInvisible", "SELF_HIT_TEST_INVISIBLE": "SelfHitTestInvisible"}
+        actual["visibility"] = next((name for key, name in names.items()
+                                    if visibility == getattr(unreal.SlateVisibility, key)), str(visibility))
+    if "in_viewport" in step:
+        actual["in_viewport"] = bool(owner.is_in_viewport())
+    return dict(kind="assert_widget", target=object_path(widget), actual=actual,
+                passed=all(value == step[key] for key, value in actual.items()))
+
+
 def observe_play_step(world, step, previous):
     statics = unreal.GameplayStatics
     pawn = statics.get_player_pawn(world, 0)
     kind = step["kind"]
+    if kind in {"assert_state", "wait_state"}:
+        return dict(kind=kind, **observe_play_state(world, step))
+    if kind == "assert_widget":
+        return observe_play_widget(world, step)
     if kind == "move_pawn":
         require(pawn is not None, "Local player no longer possesses a Pawn", "pawn_unavailable")
         location = unreal.Vector(*step["location"])
@@ -2480,6 +2630,21 @@ def advance_play_step(world, step, previous, state, now):
     """Advance once per Slate tick. Preserve the initial input origin across held frames."""
     started = state.setdefault('started', now)
     elapsed = now - started
+    if step['kind'] == 'invoke_event':
+        if 'stimulus' not in state:
+            target = play_state_target(world, step)
+            bridge = getattr(unreal, "UnrealCodexBehavior", None)
+            require(bridge is not None, "Play event bridge unavailable", "api_unavailable")
+            reply = json.loads(bridge.invoke_play_event(target, step['event'], json.dumps(step.get('arguments', {}))))
+            require(reply.get('success') is True, reply.get('error', 'Play event failed'), "play_event_failed")
+            state['stimulus'] = reply
+        effects = [observe_play_state(world, item) for item in step['effects']]
+        passed = all(item['passed'] for item in effects)
+        if 'accepted' in step:
+            passed = passed and state['stimulus'].get('accepted') is step['accepted']
+        observation = dict(kind='invoke_event', event=step['event'], stimulus=state['stimulus'],
+                           effects=effects, passed=passed)
+        return observation if passed or elapsed >= step.get('timeout', 2) else None
     if step['kind'] == 'wait':
         return {'kind': 'wait', 'seconds': elapsed, 'passed': True} if elapsed >= step['seconds'] else None
     if step['kind'] == 'input_action':
@@ -2640,6 +2805,10 @@ def graph_position(arguments):
 
 def available_actions():
     actions = set(ACTION_HANDLERS)
+    if not hasattr(unreal, 'UnrealCodexWidgets'):
+        actions.difference_update({'blueprint.widget.create', 'blueprint.widget.inspect', 'blueprint.widget.edit'})
+    if not hasattr(unreal, 'HarnessStateComponent'):
+        actions.difference_update({'blueprint.state.configure', 'blueprint.state.inspect'})
     bridge = getattr(unreal, "UnrealCodexGraphLibrary", None)
     for method in ("add_event_input", "refresh_node"):
         if not callable(getattr(bridge, method, None)):
@@ -2653,6 +2822,7 @@ def execute_system_capabilities(arguments):
         "harness_version": HARNESS_VERSION,
         "engine_version": str(unreal.SystemLibrary.get_engine_version()),
         "graph_bridge_available": bridge is not None,
+        "behavior_bridge_available": hasattr(unreal, "UnrealCodexBehavior"),
         "actions": available_actions(),
         "object_call_contracts": FUNCTION_POLICIES,
         "contract_version": _CONTRACT["CONTRACT_VERSION"],
@@ -2665,6 +2835,10 @@ def execute_system_capabilities(arguments):
             data.update(editor_process=os.getpid(), editor_world=object_path(editor.get_editor_world()))
     if bridge is not None:
         data["graph_bridge"] = parse_graph_result(bridge.get_capabilities())
+        if hasattr(unreal, 'HarnessStateComponent'):
+            data['state_component'] = unreal.HarnessStateComponent.static_class().get_path_name()
+        if hasattr(unreal, 'HarnessWidgetComponent'):
+            data['widget_component'] = unreal.HarnessWidgetComponent.static_class().get_path_name()
         if hasattr(unreal, "ScopedInputMappingComponent"):
             data["scoped_input_component"] = unreal.ScopedInputMappingComponent.static_class().get_path_name()
     return data
@@ -2942,6 +3116,11 @@ ACTION_HANDLERS = {
     "graph.describe_node": execute_graph_describe_node,
     "blueprint.compile": execute_compile_blueprint,
     "blueprint.edit": execute_edit_blueprint,
+    "blueprint.widget.create": execute_widget_create,
+    "blueprint.widget.inspect": execute_widget_tree,
+    "blueprint.widget.edit": execute_widget_tree,
+    "blueprint.state.configure": execute_state_machine,
+    "blueprint.state.inspect": execute_state_machine,
     "blueprint.graph.inspect": execute_graph_inspect,
     "blueprint.graph.add_node": execute_graph_add_node,
     "blueprint.graph.add_event_input": execute_graph_add_event_input,

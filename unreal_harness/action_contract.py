@@ -158,6 +158,41 @@ action("blueprint.edit", {**BLUEPRINT, "operations": arr({"anyOf": list(OPERATIO
        "compile": BOOL, "save": BOOL}, ["blueprint", "operations"], True,
        "Edit components or variables. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
        {"blueprint": "/Game/Blueprints/BP_Example.BP_Example", "operations": [{"operation": "add_variable", "name": "Count", "variable_type": "int"}]})
+WIDGET_FIELDS = {"properties": MAP, "slot": MAP, "is_variable": BOOL}
+WIDGET_OPERATION = {"anyOf": [
+    obj({"operation": {"const": "add"}, "name": NAME, "class": PATH, "parent": NAME, **WIDGET_FIELDS},
+        ["operation", "name", "class"]),
+    obj({"operation": {"const": "set"}, "name": NAME, **WIDGET_FIELDS}, ["operation", "name"],
+        anyOf=[{"required": [key]} for key in WIDGET_FIELDS]),
+    obj({"operation": {"const": "reparent"}, "name": NAME, "parent": NAME, "slot": MAP},
+        ["operation", "name", "parent"]),
+    obj({"operation": {"const": "remove"}, "name": NAME}, ["operation", "name"]),
+]}
+TRANSITION = obj({"source": NAME, "signal": NAME, "target": NAME, "delay": dict(NUM, minimum=0, maximum=86400),
+                  **{field: arr(NAME, 0, 64) for field in ('required_flags', 'blocked_flags', 'set_flags', 'clear_flags')}},
+                 ["source", "signal", "target"])
+STATE_TARGET = {**BLUEPRINT, "component_name": NAME}
+action("blueprint.widget.create", {**CREATE, "save": BOOL}, ["folder", "name"], True,
+       "Create a UMG Widget Blueprint. Build its widget tree with blueprint.widget.edit.",
+       {"folder": "/Game/UI", "name": "WBP_Status"})
+action("blueprint.widget.edit", {**BLUEPRINT, "operations": arr(WIDGET_OPERATION, 1, 200), "save": BOOL},
+       ["blueprint", "operations"], True,
+       "Edit and compile the UMG tree. First add a root without parent. Use /Script/UMG.* classes, widget properties and slot fields.",
+       {"blueprint": "/Game/UI/WBP_Status", "operations": [
+           {"operation": "add", "name": "Panel", "class": "/Script/UMG.VerticalBox"},
+           {"operation": "add", "name": "Label", "class": "/Script/UMG.TextBlock", "parent": "Panel",
+            "properties": {"Text": "Ready"}, "is_variable": True}]})
+action("blueprint.widget.inspect", BLUEPRINT, ["blueprint"], False,
+       "Read the actual UMG root, widgets, hierarchy, widget properties, panel slots and compile status.",
+       {"blueprint": "/Game/UI/WBP_Status"})
+action("blueprint.state.configure", {**STATE_TARGET, "initial_state": NAME, "initial_flags": arr(NAME, 0, 64),
+       "transitions": arr(TRANSITION, 1, 256), "save": BOOL}, ["blueprint", "component_name", "initial_state", "transitions"], True,
+       "Add a per-actor state machine or replace its rules with conflict_mode=update. One timed rule per source, one rule per source/signal.",
+       {"blueprint": "/Game/BP_Device", "component_name": "Lifecycle", "initial_state": "Idle",
+        "transitions": [{"source": "Idle", "signal": "Activate", "target": "Active"}]})
+action("blueprint.state.inspect", STATE_TARGET, ["blueprint", "component_name"], False,
+       "Read configured state machine transitions, flags, terminal states and component identity on an Actor Blueprint.",
+       {"blueprint": "/Game/BP_Device", "component_name": "Lifecycle"})
 action("graph.describe", GRAPH, ["blueprint"])
 action("graph.search_functions", {"query": STR, "owner_class": PATH, "offset": OFFSET,
        "limit": dict(LIMIT, maximum=100)}, ["query"],
@@ -214,7 +249,24 @@ action("gameplay.inspect_play", description="Read the actual GameMode, local pla
 PLAY_PROPERTY_TARGET = {"anyOf": [
     {"enum": ["game_mode", "pawn"]}, obj({"tag": STR}, ["tag"]), obj({"actor_path": PATH}, ["actor_path"]),
 ]}
+PLAY_SCALAR = {"anyOf": [BOOL, NUM, {"type": "string"}, {"type": "null"}]}
+PLAY_STATE = obj({"target": PLAY_PROPERTY_TARGET,
+                 "component_name": NAME,
+                 "properties": dict(MAP, minProperties=1, maxProperties=32, additionalProperties=PLAY_SCALAR)},
+                ["target", "properties"])
 PLAY_STEP = {"anyOf": [
+    obj({"kind": {"const": "assert_state"}, **PLAY_STATE["properties"]}, ["kind", "target", "properties"]),
+    obj({"kind": {"const": "wait_state"}, **PLAY_STATE["properties"],
+         "timeout": dict(NUM, minimum=0.01, maximum=60)}, ["kind", "target", "properties", "timeout"]),
+    obj({"kind": {"const": "invoke_event"}, "target": PLAY_PROPERTY_TARGET, "event": NAME,
+         "component_name": NAME, "accepted": BOOL,
+         "arguments": dict(MAP, maxProperties=32, additionalProperties=PLAY_SCALAR),
+         "effects": arr(PLAY_STATE, 1, 16), "timeout": dict(NUM, minimum=0.01, maximum=60)},
+        ["kind", "target", "event", "effects"]),
+    obj({"kind": {"const": "assert_widget"}, "widget_class": GAME, "widget_name": NAME,
+         "text": STR, "visibility": {"enum": ["Visible", "Collapsed", "Hidden", "HitTestInvisible", "SelfHitTestInvisible"]},
+         "in_viewport": BOOL}, ["kind", "widget_class", "widget_name"],
+        anyOf=[{"required": ["text"]}, {"required": ["visibility"]}, {"required": ["in_viewport"]}]),
     obj({'kind': {'const': 'assert_mapping_context'}, 'asset': GAME, 'active': BOOL},
         ['kind', 'asset', 'active']),
     obj({'kind': {'const': 'release_pawn'}}, ['kind']),
@@ -250,7 +302,7 @@ for _step in PLAY_STEP['anyOf']:
 
 
 def play_duration(steps):
-    return sum(s.get('seconds', s.get('duration', s.get('timeout', 2 if s.get('kind', '').startswith('assert_') else 0)))
+    return sum(s.get('seconds', s.get('duration', s.get('timeout', 2 if s.get('kind', '').startswith('assert_') or s.get('kind') == 'invoke_event' else 0)))
                for s in steps)
 
 
@@ -361,6 +413,11 @@ GRAPH_PIN_FIELDS = {'name': STR, 'direction': {'enum': ['input', 'output']},
                     'default_value': {'type': 'string'}, 'linked_to': arr(STR)}
 
 RESULT_SCHEMAS = {
+    'blueprint.widget.inspect': obj({'blueprint': PATH, 'success': BOOL, 'compile_status': STR, 'root': {'type': 'string'},
+        'widgets': arr(obj({'name': NAME, 'class': PATH, 'parent': {'type': 'string'}, 'children': arr(STR),
+                            'properties': MAP, 'is_variable': BOOL, 'slot': obj({'class': {'type': 'string'}, 'properties': MAP})}))}),
+    'blueprint.state.inspect': obj({**STATE_TARGET, 'initial_state': NAME, 'initial_flags': arr(NAME),
+        'transitions': arr(TRANSITION), 'terminal_states': arr(NAME), 'compile_status': STR}),
     'graph.search_functions': obj({'matches': arr(obj({'owner_class': PATH, 'function': STR, 'path': PATH,
                                                        'python_signature': STR}), 0, 100),
                                    'total': NUM, 'offset': OFFSET, 'has_more': BOOL}),
@@ -433,6 +490,9 @@ WORKFLOWS = {
 
 # Executable discovery dependencies belong to the tool contract, not user text.
 DISCOVERY = {
+    'blueprint.widget.create': ['asset.search'],
+    'blueprint.widget.edit': ['blueprint.widget.inspect', 'object.describe'],
+    'blueprint.state.configure': ['blueprint.inspect', 'blueprint.state.inspect'],
     'level.open': ['project.inspect_state', 'asset.search'],
     'gameplay.verify_startup': ['gameplay.inspect_level', 'level.inspect', 'asset.search'],
     'gameplay.set_mode': ['gameplay.inspect_level', 'asset.search'],
@@ -464,6 +524,9 @@ DISCOVERY_PROBES = {
                           {'action': 'asset.search', 'arguments': {'path': '/Engine/BasicShapes', 'limit': 50}}],
 }
 VERIFICATION_ACTIONS = {
+    'blueprint.widget.create': ['blueprint.widget.inspect', 'asset.inspect'],
+    'blueprint.widget.edit': ['blueprint.widget.inspect', 'asset.inspect'],
+    'blueprint.state.configure': ['blueprint.state.inspect', 'blueprint.inspect'],
     'gameplay.verify_startup': ['gameplay.verify_startup'],
     'level.open': ['gameplay.inspect_level'],
     'gameplay.set_mode': ['gameplay.inspect_level', 'gameplay.verify_startup'],
@@ -663,6 +726,35 @@ def validate_arguments(action_name, arguments, allow_refs=True):
             not isinstance(arguments.get("operation"), str) or not isinstance(arguments.get("backend"), str)):
         raise ActionValidationError("backend.operation permission fields backend/operation must be literal strings, never $ref", "invalid_reference")
     check(arguments, ACTION_SCHEMAS[action_name], action_name, allow_refs)
+    if action_name == 'blueprint.state.configure' and not any(references(arguments)):
+        seen, timers = set(), set()
+        reachable = {arguments['initial_state'].casefold()}
+        flags = [name.casefold() for name in arguments.get('initial_flags', [])]
+        if 'none' in flags or len(set(flags)) != len(flags):
+            raise ActionValidationError('Invalid or duplicate initial flags')
+        edges = arguments['transitions']
+        for rule in edges:
+            source, signal, target = (rule[k].casefold() for k in ('source', 'signal', 'target'))
+            if 'none' in {source, signal, target} or 'none' in reachable:
+                raise ActionValidationError('None is reserved by Unreal for empty names')
+            if (source, signal) in seen:
+                raise ActionValidationError('Duplicate source/signal transition')
+            seen.add((source, signal))
+            if rule.get('delay', 0) > 0:
+                if source in timers:
+                    raise ActionValidationError('Only one timer per source state')
+                timers.add(source)
+            for left, right in [('required_flags', 'blocked_flags'), ('set_flags', 'clear_flags')]:
+                a, b = ({v.casefold() for v in rule.get(key, [])} for key in (left, right))
+                if a & b or 'none' in a | b:
+                    raise ActionValidationError('Invalid or conflicting flags')
+        while True:
+            new = {r['target'].casefold() for r in edges if r['source'].casefold() in reachable} - reachable
+            if not new:
+                break
+            reachable.update(new)
+        if any(source not in reachable for source, _ in seen):
+            raise ActionValidationError('Unreachable transition source')
     if action_name == "blueprint.edit" and arguments.get("compile") is False:
         pending = False
         for operation in arguments.get("operations", []):
@@ -683,6 +775,8 @@ def validate_arguments(action_name, arguments, allow_refs=True):
             raise ActionValidationError('Play step durations exceed 90 seconds', 'invalid_arguments')
         released = False
         for i, step in enumerate(steps):
+            if step['kind'] == 'invoke_event' and 'accepted' in step and step['event'] != 'SendSignal':
+                raise ActionValidationError('Only SendSignal returns an acceptance result')
             if step['kind'] in {'release_pawn', 'repossess_pawn'}:
                 if released == (step['kind'] == 'release_pawn'):
                     raise ActionValidationError('Possession steps must alternate starting with release_pawn', 'invalid_arguments')
