@@ -1,5 +1,20 @@
 # Сквозная проверка надёжности
 
+Release gate `live_suite_definition` проверяет только описание набора. Поле `model_inference_tested`
+остаётся false, пока независимая проверка записанных доказательств не подтвердит модель, Editor,
+изменения, восстановление, игровой процесс и повторное открытие карты.
+
+Для полного прогона через release gates используйте новый каталог проекта и явно выбранный endpoint.
+
+```powershell
+python scripts/check_release.py --live-disposable .build/release-live-001 --graph-plugin-package PATH_TO_PLUGIN_PACKAGE --play-fixture-project PATH_TO_FIXTURE_PROJECT --endpoint http://127.0.0.1:1234/v1 --model MODEL_ID --output Saved/HarnessReadiness/release.json
+```
+
+Этот режим запускает `run_agent_evals.py` с `--reopen`, затем обязательно проверяет полученный отчёт
+через `validate_release_evidence.py`. Ошибка исполнения или отсутствие любого обязательного вида
+доказательств завершает release gate с ошибкой. Существующий каталог проекта не принимается.
+По умолчанию release gates выполняют проверки host без вызовов модели и Editor.
+
 Набор `evals/reliability-tasks.json` содержит три пользовательские задачи. Независимые проверки читают фактическое состояние Unreal после ответа агента.
 
 - Поиск заранее созданного актора проверяет точную метку и положение. Агент работает в режиме чтения.
