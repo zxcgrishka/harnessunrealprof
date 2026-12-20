@@ -119,12 +119,15 @@ def _executions(history):
             yield command, args, data if isinstance(data, dict) else {}, response
 
 
-def pending_blueprint_compiles(criteria, history):
-    """Return edited targets whose requested compile status has not been established."""
+def pending_blueprint_compiles(criteria, history, *, proposed=()):
+    """Return edited targets needing compilation, optionally forecasting a successful batch.
+
+    Proposals are for cost estimation only. Finalization always uses recorded outcomes.
+    """
     expected = {}
     for criterion in criteria:
         command = criterion['command']
-        if command['action'] != 'blueprint.inspect' or criterion.get('operator') != 'equals':
+        if command['action'] not in {'blueprint.inspect', 'blueprint.widget.inspect', 'blueprint.state.inspect'} or criterion.get('operator') != 'equals':
             continue
         value = criterion.get('value')
         path = criterion.get('path')
@@ -144,13 +147,37 @@ def pending_blueprint_compiles(criteria, history):
             continue
         if not reply.get('success') or action == 'blueprint.compile':
             pending.pop(package, None)
-        elif action.startswith('blueprint.graph.') or action == 'blueprint.edit':
+        elif action.startswith('blueprint.graph.') or action in {'blueprint.edit', 'blueprint.widget.edit', 'blueprint.state.configure'}:
             auto_saved = {(_package(p) or '').casefold() for p in reply.get('auto_saved_packages', [])}
             if data.get('compiled') and (data.get('saved') or package in auto_saved):
                 pending.pop(package, None)
             else:
                 pending[package] = expected[package]
+    for command in proposed:
+        action, args = command['action'], command.get('arguments', {})
+        if not action.startswith('blueprint.') or not is_mutating(command):
+            continue
+        target = args.get('blueprint')
+        package = (_package(target) or '').casefold()
+        if isinstance(target, dict) and '$ref' in target:
+            if action != 'blueprint.compile':
+                pending.update(expected)
+        elif package in expected:
+            if action == 'blueprint.compile' or (action == 'blueprint.edit'
+                    and args.get('compile', True) and args.get('save', True)):
+                pending.pop(package, None)
+            elif action.startswith('blueprint.graph.') or action == 'blueprint.edit':
+                pending[package] = expected[package]
     return list(pending.values())
+
+
+def new_blueprint_save_checks(commands, existing_probes):
+    """Count newly touched packages once, including edits to pre-existing graphs."""
+    known = {_package(p['command']['arguments'].get('asset')) for p in existing_probes
+             if p['command']['action'] == 'asset.inspect'}
+    targets = {_package(c.get('arguments', {}).get('blueprint')) for c in commands
+               if c['action'].startswith('blueprint.') and is_mutating(c)}
+    return len(targets - known - {None})
 
 
 def _state(task, history, read_only=None):

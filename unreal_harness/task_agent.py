@@ -25,12 +25,15 @@ from .control import derive_state, command_key, signature, semantic_result, stra
 from .build_info import HOST_BUILD
 from .permissions import ApprovalStop, MODES, review_batch
 from .goal_checks import goal_probes, verify_goal
-from .requirements import persistence_probes, persistence_errors, requests_save, pending_blueprint_compiles
+from .requirements import (persistence_probes, persistence_errors, requests_save,
+                           pending_blueprint_compiles, new_blueprint_save_checks)
 from .control import completed_mutations
 from . import work_plan
 from .task_store import save_task
 from .requirements import guard_writes
 from .discovery import DiscoveryBudget
+from .decision_review import review_evidence
+from .read_progress import repeated_read_evidence
 from .tool_memory import restore_tool_memory, tool_memory_context
 from .plan_scope import permits_builtin_geometry
 from .dimensions import validate_dimension_plan, dimension_probes, verify_dimensions
@@ -712,19 +715,22 @@ class TaskAgent:
                         return command.get('data', {}).get('contract_fingerprint')
         return None
 
-    def _finalize_blueprints(self, task, available, probes, verify):
-        """Compile only requested, edited Blueprints through normal review and preflight."""
+    def _compile_targets(self, task, available, probes, *, proposed=()):
         from .requirements import forbids_save
         if (self.read_only or 'blueprint.compile' not in available or not requests_save(task, read_only=False)
                 or forbids_save(task) or (self.prompt_plan and forbids_save(self.prompt_plan['task']))):
-            return
+            return []
         active = next((item for item in self.active_plan['items'] if item['status'] != 'verified'), None)
         if not active or 'blueprint.compile' not in active['writes']:
-            return
+            return []
         # Resume has already reconciled with the editor. A reviewable compile
         # may be the only outstanding operation from the previous attempt.
         start = 0 if self.resuming and self.mode == 'review' else self.attempt_start
-        targets = pending_blueprint_compiles(probes, self.history[start:])
+        return pending_blueprint_compiles(probes, self.history[start:], proposed=proposed)
+
+    def _finalize_blueprints(self, task, available, probes, verify):
+        """Compile only requested, edited Blueprints through normal review and preflight."""
+        targets = self._compile_targets(task, available, probes)
         if not targets:
             return
         completed = completed_mutations(self.events)
@@ -1035,6 +1041,9 @@ class TaskAgent:
         requested_evidence = None
         edited_since_check = False
         best_passed = 0
+        decision_feedback = None
+        reviewed_stops = set()
+        redirected_reads = set()
         final_proof = False
         budget_reason = "Execution step budget exhausted"
         while self.step_count < self.max_steps or final_proof:
@@ -1070,6 +1079,8 @@ class TaskAgent:
                 step_context['team_enabled'] = True
                 step_context['team_roster'] = copy.deepcopy(self.review_assignments)
 
+            if decision_feedback:
+                step_context['decision_feedback'] = decision_feedback
             if requested_evidence is not None:
                 step_context['requested_evidence'] = requested_evidence
                 requested_evidence = None
@@ -1125,6 +1136,15 @@ class TaskAgent:
             if step["status"] == "clarify":
                 return self._clarification(step)
             if step["status"] == "unsupported":
+                if (phase == 'action' and not (read_only or scene or bounded_plan or self.play_only)
+                        and self.step_count < self.max_steps and len(reviewed_stops) < 2):
+                    facts = review_evidence(effective_criteria(self.criteria, self.probe_overrides),
+                                            self.history[self.attempt_start:], catalog)
+                    if facts and facts['related_actions'] and signature(facts) not in reviewed_stops:
+                        reviewed_stops.add(signature(facts))
+                        decision_feedback = dict(facts, proposed_stop=step.get('reason', '')[:500])
+                        self._event({'kind': 'decision_review', 'reason': 'unsupported', 'evidence': facts})
+                        continue
                 return {"success": False, "phase": "unsupported", "error": step.get("reason", "Task is unsupported")}
             if step["status"] == "help":
                 self._provide_help(step, context, catalog, phase)
@@ -1146,6 +1166,7 @@ class TaskAgent:
                 self._event({"kind": "memory_recall", "query": query, "result": recalled})
                 continue
             if step["status"] == "finish":
+                decision_feedback = None
                 if phase in {"research", "reconcile"}:
                     raise ValueError("Research/reconciliation must execute reads before finish")
                 probes = effective_criteria(self.criteria, self.probe_overrides)
@@ -1159,7 +1180,7 @@ class TaskAgent:
                         probe["id"] += "_"
                     reserved.add(probe["id"])
                 probes = [*probes, *disk_checks]
-                if not final_proof and not scene and not bounded_plan and not self.play_only:
+                if not scene and not bounded_plan and not self.play_only:
                     self._finalize_blueprints(task, available, probes, verify)
                     mutations = completed_mutations(self.events)
                 self._lifecycle("before_verification", {"probes": probes})
@@ -1167,7 +1188,7 @@ class TaskAgent:
                 responses = []
                 for criterion in probes:
                     cmd = criterion["command"]
-                    key = (cmd["action"], signature(cmd.get("arguments", {})))
+                    key = command_key(cmd)
                     if key not in cached_probes:
                         cached_probes[key] = self._submit({"commands": [cmd]}, "acceptance")
                     reply = copy.deepcopy(cached_probes[key])
@@ -1318,29 +1339,56 @@ class TaskAgent:
                 self._recover(context, failure("plan_validation", exc))
                 phase = "reconcile"
                 continue
+            if not (signatures or bounded_plan or scene or read_only) and self.step_count < self.max_steps:
+                recent = self.history[self.attempt_start:]
+                repeated = repeated_read_evidence(document['commands'], recent, phase=phase)
+                if repeated:
+                    key = signature(sorted(command_key(c) for c in document['commands']))
+                    if (key in redirected_reads or repeated['confirmed_repeat']) and hasattr(self.planner, 'recover_step'):
+                        decision_feedback = None
+                        self._recover(context, failure('stagnation', repeated['reason']))
+                    else:
+                        redirected_reads.add(key)
+                        facts = review_evidence(effective_criteria(self.criteria, self.probe_overrides), recent, catalog)
+                        decision_feedback = dict(facts or {}, repeated_read=repeated)
+                        self._event({'kind': 'decision_review', 'reason': 'repeated_read', 'evidence': decision_feedback})
+                    continue
+            decision_feedback = None
+            if signatures:
+                redirected_reads.clear()
             # Reserve enough commands for the real submission before starting preflight.
             verification_reserve = 0
+            expanded_commands = expand_document_recipes(document)[0]['commands']
             if signatures or self.changed:
                 probes = effective_criteria(self.criteria, self.probe_overrides)
-                probes += goal_probes(task) + persistence_probes(task, self.history, read_only=read_only) + dimension_probes(task, document['commands'], self.history)
+                disk_probes = persistence_probes(task, self.history, read_only=read_only)
+                probes += goal_probes(task) + disk_probes + dimension_probes(task, document['commands'], self.history)
                 verification_reserve = len({command_key(p["command"]) for p in probes}) + len((verify or {}).get("commands", []))
+                if not scene and not bounded_plan and not self.play_only:
+                    verification_reserve += 2 * len(self._compile_targets(
+                        task, available, probes, proposed=expanded_commands))
                 if requests_save(task, read_only=read_only):
-                    verification_reserve += sum(c['action'] in {'blueprint.create', 'material.create', 'material_instance.create',
-                                                               'asset.create', 'asset.duplicate', 'blueprint.edit', 'material_instance.set_parameters'}
+                    verification_reserve += new_blueprint_save_checks(expanded_commands, disk_probes)
+                    verification_reserve += sum(c['action'] in {'blueprint.create', 'blueprint.widget.create', 'material.create', 'material_instance.create',
+                                                               'asset.create', 'asset.duplicate', 'material_instance.set_parameters'}
                                                 or c['action'] == 'level.open' and 'template' in c['arguments']
-                                                for c in document['commands'])
+                                                for c in expanded_commands)
                     verification_reserve += len({signature({k: c['arguments'].get(k)
                                                             for k in ('color', 'metallic', 'roughness')})
                                                  for c in document['commands']
                                                  if c['action'] == 'level.create_primitive' and 'color' in c['arguments']})
-            expanded_count = len(expand_document_recipes(document)[0]['commands'])
-            if self.command_count + expanded_count * 2 + verification_reserve > self.max_commands:
+            expanded_count = len(expanded_commands)
+            needs_preflight = bool(bounded_plan or scene or any(
+                is_mutating(c) or c['action'] == 'backend.operation' or c['action'].startswith('gameplay.')
+                for c in expanded_commands))
+            execution_cost = expanded_count * (2 if needs_preflight else 1)
+            if self.command_count + execution_cost + verification_reserve > self.max_commands:
                 remaining = self.max_commands - self.command_count
                 budget_reason = (f"Task command budget exhausted ({self.command_count}/{self.max_commands} used, "
-                                 f"{expanded_count * 2} needed for preflight and execution, "
+                                 f"{execution_cost} needed for execution including any preflight, "
                                  f"{verification_reserve} reserved for verification)")
-                # The proposed batch has not run. Spend the reserve only on
-                # checks of committed state, never on a partial batch or Play.
+                # Do not execute a partial proposal. Only finalize earlier
+                # approved edits and inspect the resulting state.
                 if self.changed and phase == 'action' and not scene and self.criteria:
                     current = (effective_criteria(self.criteria, self.probe_overrides) +
                                goal_probes(task) + persistence_probes(task, self.history, read_only=read_only) +
@@ -1351,8 +1399,10 @@ class TaskAgent:
                         final_proof = True
                         continue
                 return {'success': False, 'phase': 'budget', 'error': budget_reason}
-            preflight = self._submit(dict(document, dry_run=True), "preflight")
-            if not preflight.get("success"):
+            # Native execution validates the same document. For observations,
+            # a separate dry run adds no facts and consumes the command budget.
+            preflight = self._submit(dict(document, dry_run=True), "preflight") if needs_preflight else None
+            if preflight is not None and not preflight.get("success"):
                 self.history.append({"phase": "preflight", "document": document, "result": preflight})
                 self._persist()
                 if scene:
@@ -1404,7 +1454,9 @@ class TaskAgent:
                             'error': visual_evidence(task, self.events)['reason']}
                 self._credit_progress(result, scene)
             phase = "action" if result.get("success") else "reconcile"
-            final_proof = bool(self.step_count >= self.max_steps and phase == "action" and signatures)
+            final_proof = bool(self.step_count >= self.max_steps and phase == "action"
+                               and (signatures or (edited_since_check and self.criteria
+                                    and not any(is_mutating(c['command']) for c in self.criteria))))
             context["phase"] = phase
             if not result.get("success") and index + 1 < self.max_steps and hasattr(self.planner, "recover_step"):
                 failed_commands = [{k: v for k, v in c.items() if k in {"id", "action", "success", "error", "error_code", "changed_objects"}} for c in result["commands"] if not c.get("success")]

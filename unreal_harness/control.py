@@ -16,6 +16,17 @@ def signature(value):
 
 def command_key(command):
     args = command.get('arguments', {})
+    if command['action'] in {'blueprint.graph.inspect', 'graph.describe'} and isinstance(args, dict):
+        # Both runtime handlers use only the Blueprint and the graph name.
+        # A legacy edit policy can be present in recorded read arguments.
+        args = dict(args)
+        args.pop('conflict_mode', None)
+        args.setdefault('graph', 'EventGraph')
+        path = args.get('blueprint')
+        if isinstance(path, str) and path.startswith('/Game/') and ':' not in path:
+            package, dot, name = path.partition('.')
+            if dot and name == package.rsplit('/', 1)[-1]:
+                args['blueprint'] = package
     if command['action'] == 'blueprint.compile' and isinstance(args, dict):
         target = _package_key(args.get('blueprint'))
         if target:
@@ -149,6 +160,41 @@ def resolve_selection(catalog, selected, *, task='', criteria=(), known=(), read
     if not chosen:
         chosen = [m['name'] for m in ranked[:limit]]
     ordered = [by_name[name] for name in dict.fromkeys(chosen)]
+    if not read_only and limit >= 3:
+        # A mutation window must retain the contracts needed to inspect its
+        # target. Otherwise a cached router choice can permanently exclude the
+        # very reads needed to finish or repair the selected operation.
+        writes = [m for m in ordered if m['mutates']]
+        required_names = list(dict.fromkeys(required))
+        required = set(required_names)
+        def dependency_rank(meta):
+            discovered = ACTION_METADATA.get(meta['name'], {}).get('discovery', [])
+            return (meta['name'] not in preferred, -len(required.intersection(discovered)),
+                    -meta['name'].count('.'), -len(discovered), chosen.index(meta['name']))
+        primary = min(writes, key=dependency_rank) if writes else None
+        if primary:
+            deps = ACTION_METADATA.get(primary['name'], {}).get('discovery', [])
+            namespaces = primary['name'].split('.')[:-1]
+            prefixes = ['.'.join(namespaces) + '.', namespaces[-1] + '.']
+            deps = sorted((n for n in deps if n in by_name),
+                          key=lambda n: (not any(n.startswith(p) for p in prefixes),
+                                         n not in required, deps.index(n)))
+            requested_reads = [n for n in (*preferred, *known) if n in by_name and not by_name[n]['mutates']]
+            reads = list(dict.fromkeys(requested_reads[:1] + [
+                n for n in required_names if n in by_name and not by_name[n]['mutates']] + deps))
+            # Keep two authoring choices when possible. Dependencies occupy the
+            # remaining slots, and incidental router choices can be recalled.
+            if reads:
+                reads = reads[:max(1, limit - min(2, len(writes)))]
+                remaining = [m for m in writes if m is not primary]
+                if any(c.get('command', {}).get('action') == 'blueprint.graph.inspect'
+                       and c.get('path') == 'connections' and c.get('operator') == 'contains' for c in criteria):
+                    remaining.sort(key=lambda m: (m['name'] not in preferred, m['name'] not in known,
+                                                  m['name'] != 'blueprint.graph.connect'))
+                roots = [primary] + remaining[:1]
+                promoted = roots + [by_name[n] for n in reads]
+                promoted_names = {m['name'] for m in promoted}
+                ordered = promoted + [m for m in ordered if m['name'] not in promoted_names]
     bounded = ordered[:limit]
     if not read_only and not any(m['mutates'] for m in bounded):
         write = next((m for m in ordered if m['mutates'] and m['name'] in selected),

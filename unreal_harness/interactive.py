@@ -40,7 +40,7 @@ def _reload_if_changed():
     order = ("build_info", "model_profile", "action_contract", "compatibility", "observability", "comparisons", "acceptance", "graph_context", "policy",
              "skills", "hooks", "context", "dimensions",
              "fast_path", "scene_plan", "blueprint_plan", "control", "guidance", "protocol",
-             "recovery", "providers", "task_agent", "cli")
+             "recovery", "providers", "decision_review", "read_progress", "task_agent", "cli")
     for name in order:
         module = sys.modules.get("unreal_harness." + name)
         if module is not None:
@@ -344,6 +344,10 @@ def show_progress(event):
         print("  Ответ не поместился в контекст модели. Сокращаю наблюдения и повторяю запрос…", flush=True)
     elif kind == "spatial_plan":
         print(f"  Пространственный план · групп {event['groups']} · пакетов команд {event['batches']}", flush=True)
+    elif kind == "decision_review":
+        print("  Сверяю причину остановки с результатами проверок и доступными действиями…"
+              if event['reason'] == 'unsupported' else
+              "  Этот осмотр уже выполнен. Передаю модели найденные данные…", flush=True)
     elif kind == "execution_budget_extended":
         print(f"  Unreal подтвердил новые изменения · лимит шагов увеличен до {event['limit']}", flush=True)
     elif kind == "visual_review_policy" and event['policy']['status'] == 'unavailable':
