@@ -3,6 +3,35 @@ import copy
 import json
 
 
+def provider_schema(schema):
+    """Project exclusive alternatives to the common structured-output dialect.
+
+    The wire grammar is a superset. The original schema remains authoritative
+    for local validation, including exactly-one semantics. Literal JSON values
+    inside const, enum, examples and defaults are never interpreted as schemas.
+    """
+    if not isinstance(schema, dict):
+        return copy.deepcopy(schema)
+    result = copy.deepcopy(schema)
+    for key in ('properties', '$defs', 'definitions', 'patternProperties'):
+        if isinstance(schema.get(key), dict):
+            result[key] = {name: provider_schema(value) for name, value in schema[key].items()}
+    for key in ('items', 'additionalProperties', 'not', 'if', 'then', 'else', 'contains'):
+        if isinstance(schema.get(key), dict):
+            result[key] = provider_schema(schema[key])
+    for key in ('anyOf', 'allOf', 'prefixItems'):
+        if isinstance(schema.get(key), list):
+            result[key] = [provider_schema(branch) for branch in schema[key]]
+    if isinstance(schema.get('oneOf'), list):
+        alternatives = {'anyOf': [provider_schema(branch) for branch in schema['oneOf']]}
+        result.pop('oneOf')
+        if 'anyOf' in result:
+            result.setdefault('allOf', []).append(alternatives)
+        else:
+            result.update(alternatives)
+    return result
+
+
 def typed_schema(schema):
     """Add redundant literal types without changing optional-field semantics."""
     if isinstance(schema, list):

@@ -114,7 +114,7 @@ class ModernizationTests(unittest.TestCase):
             planner._request_safe({'messages': []}, {})
         self.assertNotIn('response_format', request.call_args.args[0])
 
-    def test_provider_oneof_rejection_skips_other_unions_but_keeps_simple_schema(self):
+    def test_projected_unions_are_not_blacklisted_by_oneof_rejection(self):
         planner = OpenAICompatiblePlanner(model='provider-no-oneof', profile={'probe_schema': False})
         rejected = HTTPError('http://fixture', 400, 'invalid', {},
                              BytesIO(b"Invalid schema: 'oneOf' is not permitted"))
@@ -124,7 +124,7 @@ class ModernizationTests(unittest.TestCase):
             for output in (schema, second, {'type': 'object', 'properties': {}}):
                 planner._request_safe({'messages': []}, {}, output_schema=output)
         self.assertEqual([call.args[0]['response_format']['type'] for call in request.call_args_list],
-                         ['json_schema', 'json_object', 'json_object', 'json_schema'])
+                         ['json_schema', 'json_object', 'json_schema', 'json_schema'])
 
     def test_probe_retains_redacted_schema_rejection_after_fallback(self):
         planner = OpenAICompatiblePlanner(model='reject-schema', api_key='test-secret')

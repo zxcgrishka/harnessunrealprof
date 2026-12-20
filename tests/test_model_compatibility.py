@@ -76,7 +76,7 @@ class ModelCompatibilityTests(unittest.TestCase):
             self.assertEqual(planner.prepare_task('Найди PlayerStart во всём уровне', {'action_catalog': describe_contract(['level.inspect']), 'history': []}), good)
         payload = request.call_args.args[0]
         schema = payload['response_format']['json_schema']['schema']
-        commands = schema['$defs']['probe_command']['oneOf']
+        commands = schema['$defs']['probe_command']['anyOf']
         self.assertEqual(commands[0]['properties']['arguments']['properties']['selected_only']['const'], False)
         repair = json.loads(payload['messages'][-1]['content'])
         self.assertIn('narrows the task', repair['issues'][0]['error'])
@@ -105,7 +105,7 @@ class ModelCompatibilityTests(unittest.TestCase):
         self.assertEqual(result, good)
         retry = request.call_args.args[0]
         self.assertEqual(retry['response_format']['type'], 'json_schema')
-        criterion_schema = retry['response_format']['json_schema']['schema']['properties']['criteria']['items']['oneOf'][0]
+        criterion_schema = retry['response_format']['json_schema']['schema']['properties']['criteria']['items']['anyOf'][0]
         path_pattern = criterion_schema['properties']['path']['pattern']
         self.assertIsNone(re.fullmatch(path_pattern, 'actors[*].label'))
         self.assertIsNotNone(re.fullmatch(path_pattern, 'actors.0.label'))
@@ -245,7 +245,7 @@ class ModelCompatibilityTests(unittest.TestCase):
             planner.prepare_task("create folder", {"action_catalog": catalog, "history": []})
         payload = request.call_args.args[0]
         schema = payload["response_format"]["json_schema"]["schema"]
-        variants = schema['$defs']['probe_command']['oneOf']
+        variants = schema['$defs']['probe_command']['anyOf']
         names = [name for variant in variants for name in variant["properties"]["action"]["enum"]]
         self.assertIn("content.list", names)
         self.assertNotIn("content.create_folder", names)
@@ -309,8 +309,8 @@ class ModelCompatibilityTests(unittest.TestCase):
         validate_document({"commands": first["commands"]})
         self.assertEqual(second, first)
         schema = request.call_args_list[0].args[0]["response_format"]["json_schema"]["schema"]
-        act_schema = next(v for v in schema['oneOf'] if v['properties']['status']['const'] == 'act')
-        self.assertEqual(act_schema["properties"]["commands"]["items"]["oneOf"][0]["required"], ["id", "action", "arguments"])
+        act_schema = next(v for v in schema['anyOf'] if v['properties']['status']['const'] == 'act')
+        self.assertEqual(act_schema["properties"]["commands"]["items"]["anyOf"][0]["required"], ["id", "action", "arguments"])
         self.assertEqual(request.call_args_list[2].args[0]["response_format"]["type"], "json_object")
         self.assertEqual(len([e for e in events if e["kind"] == "model_normalization"]), 2)
 

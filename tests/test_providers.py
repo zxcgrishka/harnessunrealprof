@@ -92,7 +92,7 @@ class ProviderContractTests(unittest.TestCase):
         self.assertIn("response_format", request.call_args_list[0].args[0])
         retry_format = request.call_args_list[1].args[0]["response_format"]
         self.assertEqual(retry_format["type"], "json_object")
-        self.assertEqual(request.call_args_list[0].args[0]["response_format"]["json_schema"]["schema"]["properties"]["commands"]["items"]["oneOf"][0]["properties"]["action"]["enum"], ["level.inspect"])
+        self.assertEqual(request.call_args_list[0].args[0]["response_format"]["json_schema"]["schema"]["properties"]["commands"]["items"]["anyOf"][0]["properties"]["action"]["enum"], ["level.inspect"])
 
     def test_short_prompt_uses_typed_task_plan_and_repairs_duplicates(self):
         planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model='test')

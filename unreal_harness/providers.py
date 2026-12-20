@@ -1998,9 +1998,9 @@ class OpenAICompatiblePlanner:
         identity = (self.endpoint, self.model, json.dumps(self.profile, sort_keys=True))
         if getattr(self, '_capability_identity', None) != identity:
             self._restore_format_rejections(identity)
-        from .provider_contract import typed_schema, attach_contract, has_optional_fields, shared_schema
+        from .provider_contract import typed_schema, attach_contract, has_optional_fields, shared_schema, provider_schema as project_provider_schema
         from .context import context_limits
-        base_schema = wire_schema(schema)
+        base_schema = project_provider_schema(wire_schema(schema))
         provider_schema = typed_schema(base_schema)
         window, reserve = context_limits(self.profile)
         # Redundant literal type hints must not displace evidence or response space.
