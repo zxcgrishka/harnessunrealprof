@@ -19,6 +19,8 @@ public class UnrealCodexGraph : ModuleRules
             new[]
             {
                 "BlueprintGraph",
+                "EnhancedInput",
+                "InputBlueprintNodes",
                 "Json",
                 "KismetCompiler",
                 "UnrealEd"

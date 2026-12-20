@@ -101,3 +101,28 @@ class ProjectSetupTests(unittest.TestCase):
             (engine / "Build/Build.version").write_text('{"MajorVersion":5,"MinorVersion":7}')
             with self.assertRaisesRegex(ValueError, "5.8"):
                 setup.engine_root(engine / "Binaries/Win64/UnrealEditor.exe")
+
+    def test_native_ready_requires_and_installs_every_editor_module(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = self.engine(root)
+            plugin = self.plugin(root / "project")
+            (plugin / "UnrealCodexGraph.uplugin").write_text(json.dumps({
+                "Version": 1, "Modules": [
+                    {"Name": "UnrealCodexGraph", "Type": "Editor"},
+                    {"Name": "UnrealCodexInput", "Type": "Runtime"},
+                ]}), encoding="utf-8")
+            def build_multi(source, target_engine, output, log):
+                self.build(source, target_engine, output, log)
+                dll = output / "Binaries/Win64/UnrealEditor-UnrealCodexInput.dll"
+                dll.write_bytes(b"input module")
+                descriptor = json.loads((output / "Binaries/Win64/UnrealEditor.modules").read_text())
+                descriptor["Modules"]["UnrealCodexInput"] = dll.name
+                (output / "Binaries/Win64/UnrealEditor.modules").write_text(json.dumps(descriptor))
+            editor = engine / "Binaries/Win64/UnrealEditor.exe"
+            with patch.object(setup, "build_plugin", side_effect=build_multi), redirect_stdout(io.StringIO()):
+                setup.ensure_native({"project": str(root / "project/Test.uproject")}, editor, root / "cache")
+            self.assertTrue((plugin / "Binaries/Win64/UnrealEditor-UnrealCodexInput.dll").is_file())
+            self.assertTrue(setup.native_ready(plugin, engine))
+            (plugin / "Binaries/Win64/UnrealEditor-UnrealCodexInput.dll").unlink()
+            self.assertFalse(setup.native_ready(plugin, engine))

@@ -16,13 +16,15 @@ class UnrealExecutionError(RuntimeError):
 
 
 @contextmanager
-def commandlet_session(project_root):
+def commandlet_session(project_root, *, recover_read_only=False):
     """Reserve test mailboxes without consuming a task's outstanding evidence."""
     transport = FileExecutionTransport(project_root)
     with transport.session():
+        if recover_read_only:
+            transport.recover_pending(discard_read_only=True)
         if transport.pending_path.exists():
             raise UnrealExecutionError(
-                "Pending harness request exists; recover it through the CLI before running commandlet tests"
+                "Pending harness request exists; use /recover in the interactive CLI before running commandlet tests"
             )
         transport._advance()
         yield
@@ -162,6 +164,45 @@ class FileExecutionTransport:
             if remaining <= 0:
                 raise UnrealExecutionError("Timed out before publishing the Editor request")
             return self._submit(document, timeout=remaining)
+
+    def recover_pending(self, *, discard_read_only=False):
+        """Archive a confirmed response or withdraw a read-only request with the Editor closed."""
+        with self.session():
+            if not self.pending_path.exists():
+                return {"status": "idle"}
+            try:
+                pending = json.loads(self.pending_path.read_text(encoding="utf-8-sig"))
+                validate_document(pending)
+            except (OSError, ValueError, TypeError) as exc:
+                raise UnrealExecutionError("Invalid pending request; preserved for inspection") from exc
+            try:
+                previous = json.loads(self.result_path.read_text(encoding="utf-8-sig"))
+                validate_response(previous, pending)
+            except (OSError, ValueError, KeyError, TypeError, UnrealExecutionError):
+                previous = None
+            if previous is not None:
+                self._archive(pending, previous)
+                self.pending_path.unlink()
+                return {"status": "confirmed", "archive": previous["audit_path"]}
+            commands = expand_document_recipes(pending)[0]["commands"]
+            if not pending.get("dry_run") and any(is_mutating(command) for command in commands):
+                raise UnrealExecutionError("У запроса на изменение нет подтверждённого ответа Unreal. Запрос сохранён.")
+            if not discard_read_only:
+                raise UnrealExecutionError("Закройте Unreal и повторите /recover, чтобы снять запрос на чтение.")
+            empty = {"format_version": "1.0", "dry_run": True, "commands": []}
+            if self.input_path.exists():
+                actions = json.loads(self.input_path.read_text(encoding="utf-8-sig"))
+                if actions != pending and actions != empty:
+                    raise UnrealExecutionError("actions.json отличается от ожидающего запроса. Оба файла сохранены.")
+                if actions == pending:
+                    temporary = self.input_path.with_suffix(".recover.tmp")
+                    temporary.write_text(json.dumps(empty) + "\n", encoding="utf-8")
+                    temporary.replace(self.input_path)
+            archive_dir = self.project_root / "Saved" / "HarnessRecovery"
+            archive_dir.mkdir(parents=True, exist_ok=True)
+            archive = archive_dir / (uuid.uuid4().hex + ".json")
+            self.pending_path.replace(archive)
+            return {"status": "withdrawn", "archive": str(archive)}
 
     def _submit(self, document: Dict[str, Any], *, timeout: Optional[float] = None) -> Dict[str, Any]:
         if not isinstance(document, dict):

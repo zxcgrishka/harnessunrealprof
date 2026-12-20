@@ -20,13 +20,32 @@ def runtime_catalog(capabilities, names, describe):
     """Keep the locally supported overlap when a versioned runtime has a different schema."""
     validate_runtime(capabilities)
     catalog = describe_contract(names)
+    bridge = capabilities.get('graph_bridge') or {}
+    kinds = bridge.get('node_kinds') if isinstance(bridge, dict) else None
+    narrowed = False
+    if isinstance(kinds, list):
+        for meta in catalog:
+            fields = meta['arguments_schema']['properties']
+            if meta['name'] == 'blueprint.graph.add_node':
+                variants = fields['node']['anyOf']
+                allowed = [s for s in variants if s['properties']['kind']['const'] in kinds]
+                narrowed |= len(allowed) != len(variants)
+                fields['node']['anyOf'] = allowed
+            elif meta['name'] == 'graph.describe_node':
+                choices = fields['kind']['enum']
+                fields['kind']['enum'] = [name for name in choices if name in kinds]
+                narrowed |= len(choices) != len(fields['kind']['enum'])
+        catalog = [m for m in catalog if
+                   (m['name'] != 'graph.describe_node' or m['arguments_schema']['properties']['kind']['enum'])
+                   and (m['name'] != 'blueprint.graph.add_node' or m['arguments_schema']['properties']['node']['anyOf'])]
+    local_schemas = {m['name']: m['arguments_schema'] for m in catalog} if narrowed else None
     fingerprint = capabilities.get('contract_fingerprint')
     can_describe = names is not None and 'system.describe_actions' in names
     if fingerprint == CONTRACT_FINGERPRINT:
-        return catalog, None
+        return catalog, local_schemas
     # Transport adapters without live version/discovery metadata retain their declared catalog.
     if not can_describe and fingerprint is None and not any(k in capabilities for k in ('engine_version', 'contract_version')):
-        return catalog, None
+        return catalog, local_schemas
     if not can_describe:
         raise ValueError('Runtime schema discovery is unavailable; update the installed runtime')
     response = describe()
@@ -51,7 +70,16 @@ def runtime_catalog(capabilities, names, describe):
         raise ValueError('Live action catalog omitted advertised actions; update the installed runtime')
     for meta in catalog:
         remote = live[meta['name']]
-        schema = _shared_arguments(meta['arguments_schema'], remote.get('arguments_schema'))
+        local = meta['arguments_schema']
+        remote_args = remote.get('arguments_schema')
+        if meta['name'] == 'blueprint.edit':
+            local, remote_args = _shared_operations(local, remote_args)
+        if meta['name'] == 'asset.duplicate' and isinstance(remote_args, dict):
+            fields = remote_args.get('properties')
+            if isinstance(fields, dict) and fields.get('source') in local['properties']['source']['anyOf']:
+                local = copy.deepcopy(local)
+                local['properties']['source'] = fields['source']
+        schema = _shared_arguments(local, remote_args)
         if schema is None or remote.get('mutates', remote.get('mutating')) is not meta['mutates']:
             continue
         if schema != meta['arguments_schema']:
@@ -72,6 +100,50 @@ def runtime_catalog(capabilities, names, describe):
         raise ValueError('No compatible project actions were discovered; update the installed runtime')
     schemas = {meta['name']: meta['arguments_schema'] for meta in compatible}
     return compatible, schemas
+
+
+def _shared_operation(left, right):
+    if left == right:
+        return left
+    if not isinstance(right, dict) or not isinstance(right.get('properties'), dict):
+        return None
+    if left['properties']['operation'] != right['properties'].get('operation'):
+        return None
+    left, right = copy.deepcopy(left), copy.deepcopy(right)
+    for key, field in left['properties'].items():
+        other = right['properties'].get(key)
+        if (isinstance(other, dict) and set(field) == set(other) == {'enum'}
+                and isinstance(other['enum'], list)):
+            common = [value for value in field['enum'] if value in other['enum']]
+            if not common:
+                return None
+            field['enum'] = other['enum'] = common
+    return _shared_arguments(left, right)
+
+
+def _shared_operations(local, remote):
+    """Intersect compatible operation variants, preserving all array constraints."""
+    try:
+        local_items = local['properties']['operations']['items']
+        remote_items = remote['properties']['operations']['items']
+        variants = remote_items['anyOf']
+    except (KeyError, TypeError):
+        return local, remote
+    if not isinstance(variants, list):
+        return local, remote
+    shared = []
+    for variant in local_items['anyOf']:
+        for candidate in variants:
+            common = _shared_operation(variant, candidate)
+            if common is not None:
+                shared.append(common)
+                break
+    if not shared:
+        return local, remote
+    local, remote = copy.deepcopy(local), copy.deepcopy(remote)
+    for schema in (local, remote):
+        schema['properties']['operations']['items']['anyOf'] = shared
+    return local, remote
 
 
 def _shared_arguments(local, remote):

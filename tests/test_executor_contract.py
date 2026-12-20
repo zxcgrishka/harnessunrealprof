@@ -20,6 +20,126 @@ ACTION_FIXTURE = ROOT / "tests/fixtures/actions-v0.1.json"
 
 
 class ExecutorContractTests(unittest.TestCase):
+    def test_native_collision_readback_does_not_infer_missing_evidence(self):
+        import math
+        tree = ast.parse(EXECUTOR.read_text(encoding='utf-8'))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'actor_collision_record')
+        engine = types.SimpleNamespace(CollisionChannel=types.SimpleNamespace(PAWN=object()),
+                                       StaticMeshEditorSubsystem=object())
+        engine.get_editor_subsystem = lambda cls: types.SimpleNamespace(get_simple_collision_count=lambda mesh: 1)
+        namespace = {'unreal': engine, 'math': math,
+                     'vector_values': lambda v: [v.x, v.y, v.z],
+                     'rotator_values': lambda v: [v.pitch, v.yaw, v.roll]}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<collision>', 'exec'), namespace)
+        inspect = namespace['actor_collision_record']
+        actor = types.SimpleNamespace(get_actor_enable_collision=lambda: True)
+        component = types.SimpleNamespace(
+            get_collision_enabled=lambda: types.SimpleNamespace(name='QUERY_AND_PHYSICS'),
+            get_collision_response_to_channel=lambda channel: types.SimpleNamespace(name='BLOCK'))
+        mesh = types.SimpleNamespace(get_editor_property=lambda key: types.SimpleNamespace(
+            get_editor_property=lambda key: types.SimpleNamespace(name='CTF_USE_DEFAULT')))
+        self.assertEqual(inspect(actor, component, mesh), {'actor_enabled': True, 'enabled': 'QUERY_AND_PHYSICS',
+                         'pawn_response': 'BLOCK', 'simple_collision_count': 1, 'trace_flag': 'CTF_USE_DEFAULT'})
+        engine.CollisionChannel = types.SimpleNamespace(ECC_PAWN=object())
+        component.get_collision_response_to_channel = lambda channel: types.SimpleNamespace(name='ECR_BLOCK')
+        self.assertEqual(inspect(actor, component, mesh)['pawn_response'], 'BLOCK')
+        actor.get_actor_enable_collision = lambda: False
+        component.get_collision_enabled = lambda: types.SimpleNamespace(name='NO_COLLISION')
+        self.assertEqual(inspect(actor, component, None)['enabled'], 'NO_COLLISION')
+        self.assertFalse(inspect(actor, component, None)['actor_enabled'])
+        self.assertEqual(inspect(object(), object(), None), {})
+        engine.get_editor_subsystem = lambda cls: types.SimpleNamespace(get_simple_collision_count=lambda mesh: -1)
+        self.assertNotIn('simple_collision_count', inspect(actor, component, mesh))
+        # A commandlet need not expose StaticMeshEditorSubsystem. Geometry is
+        # still read directly from the asset's reflected BodySetup.
+        vector = types.SimpleNamespace(x=1, y=2, z=3)
+        rotation = types.SimpleNamespace(pitch=0, yaw=45, roll=0)
+        box = types.SimpleNamespace(get_editor_property=lambda key: {
+            'center': vector, 'rotation': rotation, 'x': 100, 'y': 80, 'z': 60}[key])
+        geometries = {'box_elems': [box], 'sphere_elems': [], 'sphyl_elems': [], 'convex_elems': [],
+                      'tapered_capsule_elems': [], 'level_set_elems': [], 'skinned_level_set_elems': []}
+        aggregate = types.SimpleNamespace(get_editor_property=lambda key: geometries[key])
+        mesh.get_editor_property = lambda key: types.SimpleNamespace(get_editor_property=lambda key: {
+            'agg_geom': aggregate, 'collision_trace_flag': types.SimpleNamespace(name='CTF_USE_DEFAULT')}[key])
+        evidence = inspect(actor, component, mesh)
+        self.assertEqual(evidence['simple_collision_count'], 1)
+        self.assertEqual(evidence['boxes'], [{'center': [1, 2, 3], 'rotation': [0, 45, 0], 'size': [100, 80, 60]}])
+        geometries['sphere_elems'] = [object()]
+        self.assertNotIn('boxes', inspect(actor, component, mesh))
+        geometries.pop('sphere_elems')
+        self.assertNotIn('boxes', inspect(actor, component, mesh))
+
+    def test_level_open_loads_existing_project_map(self):
+        calls = []
+        active = {"path": "/Temp/Untitled_1.Untitled_1"}
+
+        def configure(unreal):
+            unreal.EditorAssetLibrary = types.SimpleNamespace(does_asset_exist=lambda path: True)
+            unreal.EditorAssetLibrary.find_asset_data = lambda path: types.SimpleNamespace(
+                asset_class_path=types.SimpleNamespace(asset_name="World"))
+            unreal.EditorLoadingAndSavingUtils = types.SimpleNamespace(
+                get_dirty_map_packages=lambda: [], get_dirty_content_packages=lambda: [])
+            unreal.UnrealEditorSubsystem = object()
+            unreal.LevelEditorSubsystem = object()
+            unreal.get_editor_subsystem = lambda cls: (
+                types.SimpleNamespace(get_editor_world=lambda: types.SimpleNamespace(
+                    get_path_name=lambda: active["path"])) if cls is unreal.UnrealEditorSubsystem
+                else types.SimpleNamespace(load_level=lambda path: calls.append(("load", path)) or active.update(path=path + ".Race") or True,
+                                           new_level_from_template=lambda *args: calls.append(("new", args)) or True))
+
+        result = self.run_document({"commands": [{"id": "open", "action": "level.open",
+            "arguments": {"level": "/Game/Maps/Race.Race"}}]}, configure)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(calls, [("load", "/Game/Maps/Race")])
+        self.assertEqual(result["commands"][0]["data"], {"world": "/Game/Maps/Race.Race", "created": False})
+
+    def test_level_open_creates_project_map_from_engine_template(self):
+        calls = []
+
+        def configure(unreal):
+            unreal.EditorAssetLibrary = types.SimpleNamespace(does_asset_exist=lambda path: False,
+                find_asset_data=lambda path: types.SimpleNamespace(
+                    asset_class_path=types.SimpleNamespace(asset_name="World")))
+            unreal.EditorLoadingAndSavingUtils = types.SimpleNamespace(
+                get_dirty_map_packages=lambda: [], get_dirty_content_packages=lambda: [])
+            unreal.UnrealEditorSubsystem = object()
+            unreal.LevelEditorSubsystem = object()
+            unreal.get_editor_subsystem = lambda cls: (
+                types.SimpleNamespace(get_editor_world=lambda: types.SimpleNamespace(
+                    get_path_name=lambda: "/Game/Maps/Race.Race")) if cls is unreal.UnrealEditorSubsystem
+                else types.SimpleNamespace(load_level=lambda path: calls.append(("load", path)) or True,
+                    new_level_from_template=lambda path, template: calls.append(("new", path, template)) or True))
+
+        result = self.run_document({"commands": [{"id": "open", "action": "level.open",
+            "arguments": {"level": "/Game/Maps/Race", "template": "/Engine/Maps/Templates/Template_Default.Template_Default"}}]}, configure)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(calls, [("new", "/Game/Maps/Race", "/Engine/Maps/Templates/Template_Default")])
+        self.assertEqual(result["commands"][0]["data"], {"world": "/Game/Maps/Race.Race", "created": True})
+
+    def test_level_open_refuses_dirty_world_and_existing_template_destination(self):
+        for case in ("dirty", "exists"):
+            with self.subTest(case=case):
+                calls = []
+                def configure(unreal):
+                    unreal.EditorAssetLibrary = types.SimpleNamespace(
+                        does_asset_exist=lambda path: case == "exists",
+                        find_asset_data=lambda path: types.SimpleNamespace(
+                            asset_class_path=types.SimpleNamespace(asset_name="World")))
+                    unreal.EditorLoadingAndSavingUtils = types.SimpleNamespace(
+                        get_dirty_map_packages=lambda: [types.SimpleNamespace(get_name=lambda: "/Game/Maps/Current")] if case == "dirty" else [],
+                        get_dirty_content_packages=lambda: [])
+                    unreal.UnrealEditorSubsystem = object()
+                    unreal.LevelEditorSubsystem = object()
+                    unreal.get_editor_subsystem = lambda cls: (
+                        types.SimpleNamespace(get_editor_world=lambda: types.SimpleNamespace(
+                            get_path_name=lambda: "/Game/Maps/Current.Current")) if cls is unreal.UnrealEditorSubsystem
+                        else types.SimpleNamespace(load_level=lambda path: calls.append(("load", path)),
+                            new_level_from_template=lambda *args: calls.append(("new", args))))
+                result = self.run_document({"commands": [{"id": "open", "action": "level.open",
+                    "arguments": {"level": "/Game/Maps/Race", "template": "/Engine/Maps/Templates/Template_Default"}}]}, configure)
+                self.assertFalse(result["success"], result)
+                self.assertEqual(calls, [])
+
     def test_raycast_reads_editor_world_without_changing_scene(self):
         for case in ('hit', 'miss', 'nonblocking', 'no_actor', 'no_world'):
             with self.subTest(case=case):
@@ -419,6 +539,41 @@ class ExecutorContractTests(unittest.TestCase):
             result = TaskAgent(Transport(), planner).run("create /Game/Loop")
         self.assertTrue(result["success"], result)
         self.assertIn("/Game/Loop", folders)
+
+    def test_auto_save_persists_each_success_and_skips_existing_dirty_packages(self):
+        manual = '/Game/Existing'
+        dirty = {manual}
+        operations = []
+
+        def configure(unreal):
+            def create(path):
+                operations.append(('create', path))
+                dirty.add(path)
+                return path != '/Game/Failed'
+
+            def save(packages, only_dirty):
+                names = [package.get_name() for package in packages]
+                operations.append(('save', names))
+                dirty.difference_update(names)
+                return True
+
+            unreal.EditorAssetLibrary = types.SimpleNamespace(
+                does_directory_exist=lambda path: False, make_directory=create)
+            unreal.ScopedEditorTransaction = lambda title: types.SimpleNamespace(cancel=lambda: None)
+            unreal.EditorLoadingAndSavingUtils = types.SimpleNamespace(
+                get_dirty_content_packages=lambda: [types.SimpleNamespace(get_name=lambda name=name: name) for name in dirty],
+                get_dirty_map_packages=lambda: [], save_packages=save)
+
+        result = self.run_document({'auto_save': True, 'commands': [
+            {'id': 'create_' + name, 'action': 'content.create_folder', 'arguments': {'path': '/Game/' + name}}
+            for name in ('First', 'Second', 'Failed', 'Blocked')
+        ]}, configure)
+        self.assertEqual(operations, [('create', '/Game/First'), ('save', ['/Game/First']),
+                                      ('create', '/Game/Second'), ('save', ['/Game/Second']),
+                                      ('create', '/Game/Failed')])
+        self.assertEqual(result['commands'][0]['auto_saved_packages'], ['/Game/First'])
+        self.assertFalse(result['success'])
+        self.assertEqual(dirty, {manual, '/Game/Failed'})
 
     def test_save_only_selected_asset_and_check_native_failure(self):
         selected = types.SimpleNamespace(get_path_name=lambda: "/Game/Test/A.A")

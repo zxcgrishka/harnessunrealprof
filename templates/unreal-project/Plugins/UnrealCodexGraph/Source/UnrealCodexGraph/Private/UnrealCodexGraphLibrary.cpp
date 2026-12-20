@@ -5,10 +5,13 @@
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
+#include "K2Node_CallArrayFunction.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_CommutativeAssociativeBinaryOperator.h"
 #include "K2Node_DynamicCast.h"
 #include "K2Node_Event.h"
+#include "K2Node_EnhancedInputAction.h"
+#include "InputAction.h"
 #include "K2Node_ExecutionSequence.h"
 #include "K2Node_IfThenElse.h"
 #include "K2Node_Knot.h"
@@ -27,6 +30,18 @@
 
 namespace UnrealCodexGraph
 {
+template <typename NodeType>
+UK2Node_CallFunction* CreateFunctionCallNode(UEdGraph* Graph, UFunction* Function, const FVector2D& Position)
+{
+    FGraphNodeCreator<NodeType> Creator(*Graph);
+    NodeType* Node = Creator.CreateNode();
+    Node->SetFromFunction(Function);
+    Node->NodePosX = FMath::RoundToInt(Position.X);
+    Node->NodePosY = FMath::RoundToInt(Position.Y);
+    Creator.Finalize();
+    return Node;
+}
+
 FString ToJson(const TSharedRef<FJsonObject>& Object)
 {
     FString Output;
@@ -252,6 +267,10 @@ TSharedRef<FJsonObject> MakeNodeSpec(const FString& Kind, const FString& Title, 
         Parameters.Add(MakeShared<FJsonValueString>(TEXT("owner_class")));
         Parameters.Add(MakeShared<FJsonValueString>(TEXT("function")));
     }
+    else if (Kind == TEXT("enhanced_input_action"))
+    {
+        Parameters.Add(MakeShared<FJsonValueString>(TEXT("action")));
+    }
     else if (Kind == TEXT("custom_event"))
     {
         Parameters.Add(MakeShared<FJsonValueString>(TEXT("event_name")));
@@ -277,6 +296,7 @@ TArray<TSharedRef<FJsonObject>> CatalogNodeSpecs()
     return {
         MakeNodeSpec(TEXT("function_call"), TEXT("Function Call"), TEXT("Call a reflected Blueprint function")),
         MakeNodeSpec(TEXT("event"), TEXT("Event"), TEXT("Add an event entry node")),
+        MakeNodeSpec(TEXT("enhanced_input_action"), TEXT("Enhanced Input Action"), TEXT("Receive events from an existing InputAction asset in an event graph")),
         MakeNodeSpec(TEXT("operator"), TEXT("Integer Add Operator"), TEXT("Add the constrained Kismet integer addition operator")),
         MakeNodeSpec(TEXT("custom_event"), TEXT("Custom Event"), TEXT("Add a named custom event entry node")),
         MakeNodeSpec(TEXT("branch"), TEXT("Branch"), TEXT("Conditional execution branch")),
@@ -301,13 +321,15 @@ FString UUnrealCodexGraphLibrary::GetCapabilities()
     Result->SetStringField(TEXT("engine_target"), TEXT("5.8"));
     Result->SetBoolField(TEXT("function_call_nodes"), true);
     Result->SetBoolField(TEXT("event_nodes"), true);
+    Result->SetBoolField(TEXT("enhanced_input_action_nodes"), true);
     Result->SetBoolField(TEXT("custom_event_nodes"), true);
+    Result->SetBoolField(TEXT("event_inputs"), true);
     Result->SetBoolField(TEXT("pin_connections"), true);
     Result->SetBoolField(TEXT("pin_default_values"), true);
     Result->SetBoolField(TEXT("graph_inspection"), true);
     TArray<TSharedPtr<FJsonValue>> NodeKinds;
     for (const TCHAR* Kind : {
-        TEXT("function_call"), TEXT("event"), TEXT("operator"), TEXT("custom_event"), TEXT("branch"), TEXT("sequence"),
+        TEXT("function_call"), TEXT("event"), TEXT("enhanced_input_action"), TEXT("operator"), TEXT("custom_event"), TEXT("branch"), TEXT("sequence"),
         TEXT("reroute"), TEXT("self"), TEXT("variable_get"), TEXT("variable_set"),
         TEXT("dynamic_cast"), TEXT("struct_make"), TEXT("struct_break")
     })
@@ -354,6 +376,51 @@ FString UUnrealCodexGraphLibrary::AddNode(
             return UnrealCodexGraph::Error(TEXT("event requires owner_class and function"));
         }
         return AddEventNode(BlueprintPath, GraphName, OwnerClass, Function, Position);
+    }
+    if (NodeKind.Equals(TEXT("enhanced_input_action"), ESearchCase::IgnoreCase))
+    {
+        FString ActionPath;
+        if (!Parameters->TryGetStringField(TEXT("action"), ActionPath) ||
+            !ActionPath.StartsWith(TEXT("/Game/")))
+        {
+            return UnrealCodexGraph::Error(TEXT("enhanced_input_action requires an existing /Game InputAction path"));
+        }
+        UInputAction* Action = LoadObject<UInputAction>(nullptr, *ActionPath);
+        if (!Action)
+        {
+            return UnrealCodexGraph::Error(TEXT("InputAction asset not found: ") + ActionPath);
+        }
+        UBlueprint* Blueprint = UnrealCodexGraph::LoadBlueprint(BlueprintPath, ErrorMessage);
+        UEdGraph* Graph = Blueprint ? UnrealCodexGraph::FindGraph(Blueprint, GraphName, ErrorMessage) : nullptr;
+        if (!Graph)
+        {
+            return UnrealCodexGraph::Error(ErrorMessage);
+        }
+        const UK2Node_EnhancedInputAction* Defaults = GetDefault<UK2Node_EnhancedInputAction>();
+        if (!FBlueprintEditorUtils::IsEventGraph(Graph) || !Defaults->IsCompatibleWithGraph(Graph))
+        {
+            return UnrealCodexGraph::Error(TEXT("enhanced_input_action requires an input-capable Blueprint event graph"));
+        }
+        TArray<UK2Node_EnhancedInputAction*> ExistingInputs;
+        FBlueprintEditorUtils::GetAllNodesOfClass<UK2Node_EnhancedInputAction>(Blueprint, ExistingInputs);
+        for (const UK2Node_EnhancedInputAction* ExistingInput : ExistingInputs)
+        {
+            if (ExistingInput && ExistingInput->InputAction == Action)
+            {
+                return UnrealCodexGraph::Error(TEXT("An event for this InputAction already exists in the Blueprint"));
+            }
+        }
+        const FScopedTransaction Transaction(NSLOCTEXT("UnrealCodexGraph", "AddEnhancedInputAction", "Add Enhanced Input action event"));
+        Blueprint->Modify();
+        Graph->Modify();
+        FGraphNodeCreator<UK2Node_EnhancedInputAction> Creator(*Graph);
+        UK2Node_EnhancedInputAction* Node = Creator.CreateNode();
+        Node->InputAction = Action;
+        Node->NodePosX = FMath::RoundToInt(Position.X);
+        Node->NodePosY = FMath::RoundToInt(Position.Y);
+        Creator.Finalize();
+        FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+        return UnrealCodexGraph::ToJson(UnrealCodexGraph::NodeResult(Node));
     }
     if (NodeKind.Equals(TEXT("custom_event"), ESearchCase::IgnoreCase))
     {
@@ -608,6 +675,22 @@ FString UUnrealCodexGraphLibrary::InspectGraph(const FString& BlueprintPath, con
         NodeJson->SetStringField(TEXT("guid"), Node->NodeGuid.ToString());
         NodeJson->SetStringField(TEXT("class"), Node->GetClass()->GetPathName());
         NodeJson->SetStringField(TEXT("title"), Node->GetNodeTitle(ENodeTitleType::ListView).ToString());
+        if (const UK2Node_EnhancedInputAction* InputNode = Cast<UK2Node_EnhancedInputAction>(Node))
+        {
+            NodeJson->SetStringField(TEXT("input_action"), InputNode->InputAction ? InputNode->InputAction->GetPathName() : FString());
+        }
+        if (const UK2Node_CallFunction* CallNode = Cast<UK2Node_CallFunction>(Node))
+        {
+            NodeJson->SetStringField(TEXT("function_name"), CallNode->FunctionReference.GetMemberName().ToString());
+            UClass* Owner = CallNode->FunctionReference.GetMemberParentClass(Blueprint->GeneratedClass);
+            NodeJson->SetStringField(TEXT("owner_class"), Owner ? Owner->GetPathName() : FString());
+        }
+        if (const UK2Node_Event* EventNode = Cast<UK2Node_Event>(Node))
+        {
+            NodeJson->SetStringField(TEXT("function_name"), EventNode->EventReference.GetMemberName().ToString());
+            UClass* Owner = EventNode->EventReference.GetMemberParentClass(Blueprint->GeneratedClass);
+            NodeJson->SetStringField(TEXT("owner_class"), Owner ? Owner->GetPathName() : FString());
+        }
         NodeJson->SetNumberField(TEXT("x"), Node->NodePosX);
         NodeJson->SetNumberField(TEXT("y"), Node->NodePosY);
         TArray<TSharedPtr<FJsonValue>> Pins;
@@ -786,12 +869,12 @@ FString UUnrealCodexGraphLibrary::AddFunctionCallNode(
     const FScopedTransaction Transaction(NSLOCTEXT("UnrealCodexGraph", "AddFunctionCallNode", "Add Blueprint function call node"));
     Blueprint->Modify();
     Graph->Modify();
-    FGraphNodeCreator<UK2Node_CallFunction> Creator(*Graph);
-    UK2Node_CallFunction* Node = Creator.CreateNode();
-    Node->SetFromFunction(Function);
-    Node->NodePosX = FMath::RoundToInt(Position.X);
-    Node->NodePosY = FMath::RoundToInt(Position.Y);
-    Creator.Finalize();
+    // Match the editor's node selection for array functions. The specialized
+    // node propagates the connected array element type to dependent wildcard
+    // pins, including Array_Get's Item output, instead of retaining int stubs.
+    UK2Node_CallFunction* Node = Function->HasMetaData(TEXT("ArrayParm"))
+        ? UnrealCodexGraph::CreateFunctionCallNode<UK2Node_CallArrayFunction>(Graph, Function, Position)
+        : UnrealCodexGraph::CreateFunctionCallNode<UK2Node_CallFunction>(Graph, Function, Position);
     FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
     return UnrealCodexGraph::ToJson(UnrealCodexGraph::NodeResult(Node));
 }
@@ -918,6 +1001,126 @@ FString UUnrealCodexGraphLibrary::SetPinDefaultValue(
     Result->SetStringField(TEXT("node_guid"), NodeGuid);
     Result->SetStringField(TEXT("pin"), PinName);
     Result->SetStringField(TEXT("value"), Value);
+    return UnrealCodexGraph::ToJson(Result);
+}
+
+FString UUnrealCodexGraphLibrary::AddEventInput(
+    const FString& BlueprintPath, const FString& GraphName, const FString& NodeGuid,
+    const FString& ParameterName, const FString& ParameterType)
+{
+    if (!BlueprintPath.StartsWith(TEXT("/Game/")))
+    {
+        return UnrealCodexGraph::Error(TEXT("Event parameters require a project Blueprint"));
+    }
+    // Restrict transport identifiers before interning them into the FName table.
+    if (ParameterName.IsEmpty() || ParameterName.Len() >= NAME_SIZE ||
+        !(FChar::IsAlpha(ParameterName[0]) || ParameterName[0] == TEXT('_')))
+    {
+        return UnrealCodexGraph::Error(TEXT("Invalid event parameter name"));
+    }
+    for (TCHAR Character : ParameterName)
+    {
+        if (!(FChar::IsAlnum(Character) || Character == TEXT('_')))
+        {
+            return UnrealCodexGraph::Error(TEXT("Invalid event parameter name"));
+        }
+    }
+    if (ParameterName.Equals(TEXT("None"), ESearchCase::IgnoreCase) ||
+        ParameterName.Equals(TEXT("Self"), ESearchCase::IgnoreCase))
+    {
+        return UnrealCodexGraph::Error(TEXT("Reserved event parameter name"));
+    }
+    FEdGraphPinType Type;
+    if (ParameterType == TEXT("float"))
+    {
+        Type.PinCategory = UEdGraphSchema_K2::PC_Real;
+        Type.PinSubCategory = UEdGraphSchema_K2::PC_Float;
+    }
+    else if (ParameterType == TEXT("bool")) { Type.PinCategory = UEdGraphSchema_K2::PC_Boolean; }
+    else if (ParameterType == TEXT("int")) { Type.PinCategory = UEdGraphSchema_K2::PC_Int; }
+    else if (ParameterType == TEXT("string")) { Type.PinCategory = UEdGraphSchema_K2::PC_String; }
+    else if (ParameterType == TEXT("name")) { Type.PinCategory = UEdGraphSchema_K2::PC_Name; }
+    else if (ParameterType == TEXT("vector") || ParameterType == TEXT("rotator"))
+    {
+        Type.PinCategory = UEdGraphSchema_K2::PC_Struct;
+        Type.PinSubCategoryObject = ParameterType == TEXT("vector")
+            ? TBaseStructure<FVector>::Get() : TBaseStructure<FRotator>::Get();
+    }
+    else { return UnrealCodexGraph::Error(TEXT("Unsupported event parameter type")); }
+
+    FString ErrorMessage;
+    UBlueprint* Blueprint = UnrealCodexGraph::LoadBlueprint(BlueprintPath, ErrorMessage);
+    UEdGraph* Graph = Blueprint ? UnrealCodexGraph::FindGraph(Blueprint, GraphName, ErrorMessage) : nullptr;
+    UEdGraphNode* Found = Graph ? UnrealCodexGraph::FindNode(Graph, NodeGuid, ErrorMessage) : nullptr;
+    if (!Found) { return UnrealCodexGraph::Error(ErrorMessage); }
+    UK2Node_CustomEvent* Event = Cast<UK2Node_CustomEvent>(Found);
+    if (!Event || !FBlueprintEditorUtils::IsEventGraph(Graph))
+    {
+        return UnrealCodexGraph::Error(TEXT("Event parameters require a custom event in an event graph"));
+    }
+    if (Event->IsOverride())
+    {
+        return UnrealCodexGraph::Error(TEXT("An overridden event must retain its parent signature"));
+    }
+    const FName Name(*ParameterName);
+    if (Event->FindPin(Name)) { return UnrealCodexGraph::Error(TEXT("Event parameter already exists")); }
+    FText Reason;
+    if (!Event->CanCreateUserDefinedPin(Type, EGPD_Output, Reason))
+    {
+        return UnrealCodexGraph::Error(TEXT("Cannot add event parameter: ") + Reason.ToString());
+    }
+
+    const FScopedTransaction Transaction(NSLOCTEXT("UnrealCodexGraph", "AddEventInput", "Add custom event parameter"));
+    Blueprint->Modify();
+    Graph->Modify();
+    Event->Modify();
+    if (!Event->CreateUserDefinedPin(Name, Type, EGPD_Output, false))
+    {
+        return UnrealCodexGraph::Error(TEXT("Unreal could not create the event parameter"));
+    }
+    // Rebuild this event's skeleton signature. Call sites in other packages
+    // are refreshed explicitly so editing this package does not dirty others.
+    Event->ReconstructNode();
+    FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+    Graph->NotifyGraphChanged();
+    if (!Event->FindPin(Name, EGPD_Output))
+    {
+        return UnrealCodexGraph::Error(TEXT("Event parameter missing after signature reconstruction"));
+    }
+    const TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
+    Result->SetBoolField(TEXT("success"), true);
+    Result->SetStringField(TEXT("node_guid"), NodeGuid);
+    Result->SetStringField(TEXT("pin"), ParameterName);
+    Result->SetStringField(TEXT("parameter_type"), ParameterType);
+    return UnrealCodexGraph::ToJson(Result);
+}
+
+FString UUnrealCodexGraphLibrary::RefreshNode(
+    const FString& BlueprintPath, const FString& GraphName, const FString& NodeGuid)
+{
+    if (!BlueprintPath.StartsWith(TEXT("/Game/")))
+    {
+        return UnrealCodexGraph::Error(TEXT("Refresh requires a project Blueprint"));
+    }
+    FString ErrorMessage;
+    UBlueprint* Blueprint = UnrealCodexGraph::LoadBlueprint(BlueprintPath, ErrorMessage);
+    UEdGraph* Graph = Blueprint ? UnrealCodexGraph::FindGraph(Blueprint, GraphName, ErrorMessage) : nullptr;
+    UEdGraphNode* Found = Graph ? UnrealCodexGraph::FindNode(Graph, NodeGuid, ErrorMessage) : nullptr;
+    UK2Node_CallFunction* Node = Cast<UK2Node_CallFunction>(Found);
+    if (!Node)
+    {
+        return UnrealCodexGraph::Error(Found ? TEXT("Refresh requires a function call node") : ErrorMessage);
+    }
+    const FScopedTransaction Transaction(NSLOCTEXT("UnrealCodexGraph", "RefreshCall", "Refresh function call signature"));
+    Blueprint->Modify();
+    Graph->Modify();
+    Node->Modify();
+    Node->ReconstructNode();
+    FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+    Graph->NotifyGraphChanged();
+    const TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
+    Result->SetBoolField(TEXT("success"), true);
+    Result->SetStringField(TEXT("node_guid"), NodeGuid);
     return UnrealCodexGraph::ToJson(Result);
 }
 

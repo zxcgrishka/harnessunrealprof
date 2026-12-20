@@ -87,7 +87,7 @@ Typed envelopes accept only their documented fields. Object existence, class com
 
 ## `object.describe`
 
-Returns the reflected class and bounded editor-property names for a loaded UObject.
+Returns discovered editor properties on objects, class defaults or script structs. Use query, offset and limit to narrow the results. A partial list does not prove absence.
 
 ```json
 {"id":"describe_object","action":"object.describe","arguments":{"object":"/Game/AI/M_Iron.M_Iron","limit":200}}
@@ -95,7 +95,7 @@ Returns the reflected class and bounded editor-property names for a loaded UObje
 
 ## `object.inspect`
 
-Reads explicitly selected editor properties with a bounded recursive depth. `properties` is required and no implicit bulk dump is performed.
+Reads explicitly selected editor properties with a bounded recursive depth. Script struct paths return defaults. Inspect the owning asset for actual values. `properties` is required and no implicit bulk dump is performed.
 
 ```json
 {"id":"inspect_object","action":"object.inspect","arguments":{"object":"/Game/AI/M_Iron.M_Iron","properties":["NaniteSettings"],"depth":2}}
@@ -260,7 +260,7 @@ Saves only explicitly listed loaded assets or packages. At least one of `assets`
 
 ## `material.create`
 
-Creates a simple Material with Base Color, Metallic, and Roughness expressions. Existing assets are never replaced.
+Creates a simple Material with Base Color, Metallic, and Roughness expressions. Set `emissive_color` to connect a linear RGBA vector to Emissive Color. RGB channels can exceed 1 for HDR emission. Existing assets are never replaced.
 
 ```json
 {"id":"iron","action":"material.create","arguments":{"folder":"/Game/AI/Materials","name":"M_Iron","base_color":[0.16,0.18,0.21,1.0],"metallic":1.0,"roughness":0.3}}
@@ -268,7 +268,7 @@ Creates a simple Material with Base Color, Metallic, and Roughness expressions. 
 
 ## `material.inspect`
 
-Returns class, parent, expression count, and discoverable scalar/vector/static-switch parameters.
+Returns class, parent, expression count, and discoverable scalar/vector/static-switch parameters. For base materials, `emissive_connected` reports the input connection when the Unreal Python API exposes it. Check the `EmissiveColor` vector separately to verify its value.
 
 ```json
 {"id":"inspect_material","action":"material.inspect","arguments":{"material":"/Game/AI/Materials/M_Iron.M_Iron"}}
@@ -338,6 +338,14 @@ Returns read-only context for an existing Blueprint graph: canonical graph name,
 {"id":"graph_context","action":"graph.describe","arguments":{"blueprint":"/Game/AI/Blueprints/BP_Test.BP_Test","graph":"EventGraph"}}
 ```
 
+## `graph.search_functions`
+
+Searches loaded UFunctions by one or more space-separated name terms before a Blueprint exists. Optional `owner_class` restricts the declaring class. Matches include exact function names, owner paths and optional Python signatures. Use `offset` and `limit` (1–100) for paging. Verify actual Blueprint pins and compilation separately.
+
+```json
+{"id":"functions","action":"graph.search_functions","arguments":{"query":"SetVisibility","limit":10}}
+```
+
 ## `graph.search_nodes`
 
 Searches the native graph bridge catalog for supported node kinds in the selected Blueprint graph. Results are candidates only; `ambiguous: true` means the caller must choose a returned `kind` and no node is selected automatically.
@@ -358,7 +366,7 @@ Catalog failures use `blueprint_not_found`, `graph_not_found`, and `node_kind_no
 
 ## `blueprint.graph.inspect`
 
-Returns node GUIDs, classes, titles, positions, pins, defaults, types, and links.
+Returns node GUIDs, classes, titles, positions, pins, defaults, types, and links. The flat pins list also identifies the owner by node_guid, node_title and node_class.
 `connections` lists output-to-input edges with endpoint GUID, class, title and pin.
 
 ```json
@@ -385,6 +393,22 @@ Kind-specific fields:
 
 `node_id` is a document-local alias usable by later graph commands.
  
+
+## `blueprint.graph.add_event_input`
+
+Add one input to an existing Custom Event identified by its inspected GUID. Supported parameter types are float, bool, int, string, vector, rotator and name. The event exposes the parameter as an output pin. Compile the owner and inspect its callers before setting values.
+
+```json
+{"id":"parameter","action":"blueprint.graph.add_event_input","arguments":{"blueprint":"/Game/AI/Blueprints/BP_Test.BP_Test","node":"event","parameter_name":"Amount","parameter_type":"float"}}
+```
+
+## `blueprint.graph.refresh_node`
+
+Reconstruct a function call in its own Blueprint after the target signature changes. Inspect the pins again, connect values or set defaults and verify compilation and persistence of each edited Blueprint.
+
+```json
+{"id":"refresh","action":"blueprint.graph.refresh_node","arguments":{"blueprint":"/Game/AI/Blueprints/BP_Child.BP_Child","node":"call"}}
+```
 
 ## `blueprint.graph.connect`
 
@@ -436,7 +460,20 @@ A miss returns `hit: false`. A blocking hit includes `location`, `normal`,
 actor before interpreting a surface as terrain. Sample the center and perimeter
 and inspect surrounding actors before placement. Rays only detect loaded blocking geometry.
 
+## `level.open`
+
+Submit alone with all packages clean. Open an existing project map with just
+`level`. To create a new project map, supply a discovered World as `template`.
+The destination must be unused. Verify `gameplay.inspect_level.world` and
+inspect the new scene before editing. Never use an engine map as the destination.
+
+```json
+{"id":"open","action":"level.open","arguments":{"level":"/Game/Maps/Race","template":"/Engine/Maps/Templates/Template_Default"}}
+```
+
 ## `level.inspect`
+
+Static mesh actors optionally report `collision` with native `actor_enabled`, `enabled`, `pawn_response`, `simple_collision_count` and `trace_flag`. Enum values use Unreal member names such as `QUERY_AND_PHYSICS`, `BLOCK` and `CTF_USE_DEFAULT`. Unsupported queries omit their fields. Missing fields are unknown. A positive simple collision count confirms asset geometry, while actor enablement, component mode and channel response describe separate settings. These settings alone do not prove a successful vehicle drive in Play.
 
 Arguments: `query`, exact `class`, `selected_only`, and `limit` (1–5000).
 For an exact match use `actor_path` or `actor_label`.
@@ -577,3 +614,5 @@ A request such as “Проверь в Play, что режим запускае�
 
 The harness does not expose arbitrary Python, shell execution, asset deletion, Blueprint replacement, or bulk destructive operations. UE 5.8's native Unreal MCP can be enabled alongside the harness for interactive tool discovery, but the JSON executor remains the deterministic batch and audit layer.
 - `blueprint.edit` supports `add_variable` for native Blueprint member variables. Required fields: `name` and `variable_type`. Supported basic types: `bool`, `byte`, `int`, `int64`, `float`, `double`, `string`, `name`, `text`. The operation rejects empty names, unsupported types, and native insertion failures before reporting success; variable access nodes require the variable to exist and be Blueprint-visible.
+
+`collision.boxes`, when present, lists the actual BodySetup box shapes in mesh-local centimeters with `center`, `rotation` ([pitch,yaw,roll]) and full `size`. The field is emitted only after confirming every other simple shape array is empty. Actor transform must be applied to obtain world geometry. Unreadable or mixed geometry omits the field. Direct BodySetup inspection also supports fresh-process commandlet verification.

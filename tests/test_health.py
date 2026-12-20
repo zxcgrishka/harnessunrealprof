@@ -159,7 +159,14 @@ class HealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             project = self.install_project(root)
-            report = diagnose(project, model="test", timeout=0.01, models_loader=lambda **kwargs: ["test"])
+            # Advance the transport clock only while waiting for the response.
+            # A slow filesystem must not expire the deadline before publication.
+            with patch("unreal_harness.execution.time") as clock:
+                clock.monotonic.return_value = 0.0
+                def advance(seconds):
+                    clock.monotonic.return_value += seconds
+                clock.sleep.side_effect = advance
+                report = diagnose(project, model="test", timeout=0.01, models_loader=lambda **kwargs: ["test"])
             check = next(c for c in report["checks"] if c["name"] == "pending")
             pending = json.loads((root / "Content/Python/harness.pending.json").read_text(encoding="utf-8"))
             self.assertEqual(check["run_id"], pending["run_id"])

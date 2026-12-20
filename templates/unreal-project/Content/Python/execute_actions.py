@@ -381,12 +381,22 @@ def package_file_exists(path):
     return False
 
 
+def static_mesh_geometry(asset):
+    if not isinstance(asset, unreal.StaticMesh):
+        return {}
+    # Editor subsystems may be unavailable in the independent Python commandlet.
+    count = asset.get_num_lods()
+    return {"lod_count": count, "lod0_vertices": asset.get_num_vertices(0) if count > 0 else 0,
+            "lod0_triangles": asset.get_num_triangles(0) if count > 0 else 0}
+
+
 def execute_inspect_asset(arguments):
     path = validate_read_asset_path(asset_package_path(arguments["asset"]))
     asset = unreal.load_asset(path)
     require(asset is not None, "Asset not found: " + path)
     asset_data = unreal.EditorAssetLibrary.find_asset_data(path)
     return {
+        **static_mesh_geometry(asset),
         "path": object_path(asset),
         "name": asset.get_name(),
         "class": asset.get_class().get_path_name(),
@@ -404,14 +414,51 @@ def load_reflected_object(path):
     return value
 
 
-def reflected_property_names(value):
+def reflected_property_discovery(value):
     getter = getattr(value, "get_editor_property_names", None)
-    if getter is None:
-        return []
+    if callable(getter):
+        try:
+            return sorted(set(str(name) for name in getter())), 'editor_property_names', True
+        except Exception:
+            pass
+    # Generated UE Python classes document editor-only properties that need
+    # not appear in dir(). Include inherited properties and validate each
+    # candidate through the actual reflection reader before advertising it.
+    candidates = set(dir(value))
+    for cls in type(value).__mro__:
+        documentation = cls.__dict__.get('__doc__') or ''
+        if '**Editor Properties:**' in documentation:
+            section = documentation.split('**Editor Properties:**', 1)[1]
+            candidates.update(re.findall(r'(?m)^\s*-\s+``([A-Za-z_]\w*)``', section))
+    reader = getattr(value, 'get_editor_property', None)
+    names = []
+    if callable(reader):
+        for name in sorted(candidates):
+            if name.startswith('_'):
+                continue
+            try:
+                reader(name)
+                names.append(name)
+            except Exception:
+                continue
+    return names, 'python_documentation_and_readback', False
+
+
+def reflected_struct_instance(value):
+    """Resolve a ScriptStruct to its generated Python value wrapper for reads."""
+    wrapper = unreal.get_type_from_struct(value)
+    require(wrapper is not None, 'No Python wrapper for ' + object_path(value), 'struct_discovery_unavailable')
     try:
-        return sorted(str(name) for name in getter())
-    except Exception:
-        return []
+        instance = wrapper()
+    except Exception as error:
+        raise HarnessError('struct_discovery_unavailable', 'Cannot instantiate reflected struct defaults') from error
+    require(instance.static_struct().get_path_name() == value.get_path_name(),
+            'Python wrapper does not match the requested struct', 'struct_discovery_unavailable')
+    return instance
+
+
+def reflected_property_names(value):
+    return reflected_property_discovery(value)[0]
 
 def reflected_property_metadata(value, name):
     getter = getattr(value, "get_editor_property_metadata", None)
@@ -480,6 +527,16 @@ def serialize_reflected_value(value, depth=0, max_depth=4):
             return str(value)
     if isinstance(value, dict):
         return {str(key): serialize_reflected_value(item, depth + 1, max_depth) for key, item in value.items()}
+    struct_base = getattr(unreal, 'StructBase', None)
+    if struct_base is not None and isinstance(value, struct_base):
+        names, _, _ = reflected_property_discovery(value)
+        fields = {}
+        for name in names:
+            try:
+                fields[name] = serialize_reflected_value(value.get_editor_property(name), depth + 1, max_depth)
+            except Exception as error:
+                raise HarnessError('property_read_failed', 'Could not serialize struct property: ' + name) from error
+        return fields
     try:
         path = object_path(value)
     except Exception:
@@ -516,7 +573,11 @@ FUNCTION_POLICIES = {
                 {"name": "triggers", "type": "array"},
                 {"name": "modifiers", "type": "array"},
             ],
-            "metadata": {"editor_safe": True, "mutates": True},
+            "metadata": {"editor_safe": True, "mutates": True,
+                         "readback": {"action": "object.inspect",
+                                      "arguments": {"properties": ["default_key_mappings"], "depth": 7},
+                                      "path": "properties.default_key_mappings.mappings",
+                                      "operator": "contains", "fields": ["action.path", "key.key_name"]}},
         },
     },
 }
@@ -549,6 +610,7 @@ def make_function_argument(specification, value):
                 "invalid_typed_value",
             )
             struct_name = value.get("class") or specification.get("class")
+            require(struct_name == specification.get("class"), "Unexpected struct type", "function_argument_invalid")
             value = value.get("value")
         else:
             struct_name = specification.get("class")
@@ -596,6 +658,8 @@ def make_function_argument(specification, value):
 
 def execute_object_describe_functions(arguments):
     value = load_reflected_object(arguments.get("object"))
+    if isinstance(value, getattr(unreal, 'Class', ())):
+        value = unreal.get_default_object(value)
     class_path = value.get_class().get_path_name()
     policies = FUNCTION_POLICIES.get(class_path, {})
     limit = arguments.get("limit", 200)
@@ -655,21 +719,40 @@ def execute_object_call(arguments):
     }
 def execute_object_describe(arguments):
     value = load_reflected_object(arguments.get("object"))
-    class_object = value.get_class()
-    names = reflected_property_names(value)
+    struct_type = getattr(unreal, 'ScriptStruct', None)
+    struct_path = None
+    if struct_type is not None and isinstance(value, struct_type):
+        struct_path = object_path(value)
+        value = reflected_struct_instance(value)
+    class_type = getattr(unreal, 'Class', None)
+    if class_type is not None and isinstance(value, class_type):
+        value = unreal.get_default_object(value)
+    class_object = value.static_struct() if struct_path else value.get_class()
+    names, source, complete = reflected_property_discovery(value)
+    require(names or complete,
+            'No readable properties could be discovered for ' + (struct_path or object_path(value)),
+            'property_discovery_unavailable')
+    query = arguments.get("query", "").casefold()
+    names = [name for name in names if query in name.casefold()]
+    offset = min(arguments.get("offset", 0), len(names))
     limit = int(arguments.get("limit", 200))
     require(1 <= limit <= 2000, "limit must be between 1 and 2000")
     return {
-        "object": object_path(value),
+        "object": struct_path or object_path(value),
         "class": class_object.get_path_name(),
-        "properties": [{"name": name} for name in names[:limit]],
-        "truncated": len(names) > limit,
+        "properties": [{"name": name} for name in names[offset:offset + limit]],
+        "offset": offset, "total": len(names), "has_more": offset + limit < len(names),
+        "truncated": offset > 0 or len(names) > limit,
+        "discovery_available": True,
+        "discovery_source": source,
+        "discovery_complete": complete and not query and offset == 0 and len(names) <= limit,
+        **({'type_kind': 'struct'} if struct_path else {}),
     }
 
 
 def reflected_property_available(value, name, available=None):
-    if available:
-        return name in available
+    if available and name in available:
+        return True
     try:
         value.get_editor_property(name)
     except Exception:
@@ -679,20 +762,36 @@ def reflected_property_available(value, name, available=None):
 
 def execute_object_inspect(arguments):
     value = load_reflected_object(arguments.get("object"))
+    struct_type = getattr(unreal, 'ScriptStruct', None)
+    if struct_type is not None and isinstance(value, struct_type):
+        path = object_path(value)
+        instance = reflected_struct_instance(value)
+        result = inspect_property_values(instance, arguments)
+        return dict(result, object=path, type_kind='struct')
+    class_type = getattr(unreal, 'Class', None)
+    if class_type is not None and isinstance(value, class_type):
+        value = unreal.get_default_object(value)
+    return inspect_property_values(value, arguments)
+
+
+def inspect_property_values(value, arguments):
     properties = arguments.get("properties", [])
     require(isinstance(properties, list) and properties, "properties must be a non-empty array")
     depth = int(arguments.get("depth", 2))
     require(0 <= depth <= 8, "depth must be between 0 and 8")
-    available = set(reflected_property_names(value))
     result = {}
     for name in properties:
         require(isinstance(name, str) and name, "property names must be non-empty strings")
-        require(reflected_property_available(value, name, available), "Unknown property: " + name, "property_not_found")
+        require(reflected_property_available(value, name), "Unknown property: " + name, "property_not_found")
         try:
             result[name] = serialize_reflected_value(value.get_editor_property(name), 0, depth)
         except Exception as error:
             raise HarnessError("property_read_failed", "Could not read property: {}".format(name)) from error
-    return {"object": object_path(value), "class": value.get_class().get_path_name(), "properties": result, "depth": depth}
+    struct_base = getattr(unreal, 'StructBase', None)
+    is_struct = struct_base is not None and isinstance(value, struct_base)
+    identity = value.static_struct().get_path_name() if is_struct else object_path(value)
+    class_path = identity if is_struct else value.get_class().get_path_name()
+    return {"object": identity, "class": class_path, "properties": result, "depth": depth}
 
 
 def execute_object_set(arguments):
@@ -826,7 +925,8 @@ def execute_asset_describe_types(arguments):
         bases = [path_type("/Script/CoreUObject", base) for base in ("Object", "UObject")] if path_type else ["Object", "UObject"]
         for base in bases:
             derived = get_derived([base], set())
-            classes.extend(str(name) for name in derived)
+            classes.extend(f"{name.package_name}.{name.asset_name}" if hasattr(name, "asset_name")
+                           and hasattr(name, "package_name") else str(name) for name in derived)
         classes = sorted(set(classes))
     except Exception as error:
         raise HarnessError("catalog_query_failed", "Could not query asset classes") from error
@@ -842,7 +942,7 @@ def execute_asset_describe_types(arguments):
             factory_type = getattr(unreal, name, None)
             try:
                 factory_class = factory_type.static_class()
-                cdo = factory_class.get_default_object()
+                cdo = unreal.get_default_object(factory_type)
                 supported = cdo.get_editor_property("supported_class")
                 factories.append({
                     "class": supported.get_path_name() if supported else None,
@@ -855,6 +955,11 @@ def execute_asset_describe_types(arguments):
         raise
     except Exception as error:
         raise HarnessError("catalog_query_failed", "Could not query asset factories") from error
+    terms = arguments.get("query", "").casefold().split()
+    if terms:
+        classes = [path for path in classes if any(term in path.casefold() for term in terms)]
+        factories = [row for row in factories if any(term in row["factory"].casefold()
+                     or term in (row["class"] or "").casefold() for term in terms)]
     factory_offset = min(offset, len(factories))
     class_offset = min(offset, len(classes))
     return {
@@ -918,10 +1023,16 @@ def execute_asset_create(arguments):
             require(actual_class == class_path,
                     "Existing asset class does not match requested class: " + asset_path,
                     "type_mismatch")
+        if actual_class == "/Script/Engine.StaticMesh":
+            require(static_mesh_geometry(asset)["lod0_triangles"] > 0,
+                    "Static mesh has no LOD0 geometry: " + asset_path, "empty_static_mesh")
         result_path = object_path(asset) or asset_path + "." + name
         return {"path": result_path, "asset_path": result_path, "name": name,
                 "class": actual_class, "created": False, "reused": True}
 
+    require(class_path != "/Script/Engine.StaticMesh" or factory is not None,
+            "A bare StaticMesh has no geometry. Use asset.duplicate with an existing mesh or an "
+            "/Engine/BasicShapes primitive, then asset.save.", "empty_static_mesh")
     if not unreal.EditorAssetLibrary.does_directory_exist(folder):
         require(unreal.EditorAssetLibrary.make_directory(folder),
                 "Could not create directory: " + folder)
@@ -938,15 +1049,24 @@ def execute_asset_create(arguments):
 
 
 def execute_asset_duplicate(arguments):
-    source = validate_game_path(asset_package_path(arguments.get("source", "")))
+    raw_source = arguments.get("source", "")
+    source = asset_package_path(raw_source)
+    if raw_source not in _CONTRACT['PRIMITIVE_SOURCES']:
+        validate_game_path(source)
     destination = validate_game_path(asset_package_path(arguments.get("destination", "")))
     require(source != destination, "Source and destination must differ")
     require(unreal.EditorAssetLibrary.does_asset_exist(source), "Source asset not found: " + source)
     require(not unreal.EditorAssetLibrary.does_asset_exist(destination), "Destination already exists: " + destination, "conflict")
+    original = unreal.load_asset(source)
+    require(original is not None, "Could not load source: " + source)
+    geometry = static_mesh_geometry(original)
+    if geometry:
+        require(geometry["lod0_triangles"] > 0,
+                "Static mesh has no LOD0 geometry: " + source, "empty_static_mesh")
     duplicate = unreal.EditorAssetLibrary.duplicate_asset(source, destination)
     require(duplicate is not None, "Could not duplicate asset: " + source)
     mark_changed(object_path(duplicate) or destination)
-    return {"source": source, "asset_path": object_path(duplicate) or destination, "replaced": False}
+    return {"source": source, "asset_path": object_path(duplicate) or destination, "replaced": False, **geometry}
 
 
 def execute_asset_save(arguments):
@@ -1076,6 +1196,17 @@ def configure_simple_material(material, arguments, clear_existing=False):
         "Could not connect Roughness",
     )
 
+    if "emissive_color" in arguments:
+        emissive = unreal.MaterialEditingLibrary.create_material_expression(
+            material, unreal.MaterialExpressionVectorParameter, -400, 320
+        )
+        require(emissive is not None, "Could not create Emissive Color expression")
+        emissive.set_editor_property("parameter_name", "EmissiveColor")
+        emissive.set_editor_property("default_value", make_linear_color(arguments["emissive_color"], [0, 0, 0, 1]))
+        require(unreal.MaterialEditingLibrary.connect_material_property(
+            emissive, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR
+        ), "Could not connect Emissive Color")
+
     unreal.MaterialEditingLibrary.recompile_material(material)
     return base_color, metallic, roughness
 
@@ -1170,6 +1301,9 @@ def execute_inspect_material(arguments):
         result["parent"] = object_path(material.get_editor_property("parent"))
     elif isinstance(material, unreal.Material):
         result["expression_count"] = int(editing.get_num_material_expressions(material))
+        get_input = getattr(editing, "get_material_property_input_node", None)
+        if get_input is not None:
+            result["emissive_connected"] = get_input(material, unreal.MaterialProperty.MP_EMISSIVE_COLOR) is not None
     return result
 
 
@@ -1262,6 +1396,19 @@ def execute_inspect_blueprint(arguments):
     blueprint = unreal.load_asset(blueprint_path)
     require(isinstance(blueprint, unreal.Blueprint), "Blueprint not found: " + blueprint_path)
     _, _, components, _ = get_blueprint_components(blueprint)
+    requested = {}
+    if "properties" in arguments:
+        if "component_name" in arguments:
+            name = arguments["component_name"]
+            target = find_component(components, name)
+            require(target is not None, "Component not found: " + name, "component_not_found")
+        else:
+            generated = blueprint.generated_class()
+            require(generated is not None, "Blueprint has no generated class", "class_not_found")
+            target = unreal.get_default_object(generated)
+            require(target is not None, "Blueprint defaults unavailable", "object_not_found")
+        readback = inspect_property_values(target, arguments)
+        requested = {"inspected_object": readback["object"], "properties": readback["properties"]}
     unique_components = []
     seen = set()
     for component in components.values():
@@ -1271,12 +1418,15 @@ def execute_inspect_blueprint(arguments):
         seen.add(identity)
         item = {
             "name": component.get_name(),
+            "path": identity,
             "class": component.get_class().get_path_name(),
         }
         if isinstance(component, unreal.SceneComponent):
             item["relative_location"] = vector_values(component.get_editor_property("relative_location"))
             item["relative_rotation"] = rotator_values(component.get_editor_property("relative_rotation"))
             item["relative_scale"] = vector_values(component.get_editor_property("relative_scale3d"))
+        if isinstance(component, unreal.PrimitiveComponent):
+            item["collision_profile_name"] = str(component.get_collision_profile_name())
         if isinstance(component, unreal.MeshComponent):
             item["materials"] = [
                 object_path(component.get_material(slot))
@@ -1300,6 +1450,7 @@ def execute_inspect_blueprint(arguments):
         "generated_class": generated_class,
         "compile_status": blueprint_status_name(blueprint.get_editor_property("status")),
         "components": unique_components,
+        **requested,
         "graphs": graphs,
     }
 
@@ -1474,6 +1625,28 @@ def set_component_property(components, operation):
     }
 
 
+def set_collision_profile(components, operation):
+    name = operation["component_name"]
+    component = find_component(components, name)
+    require(isinstance(component, unreal.PrimitiveComponent),
+            "Expected a primitive component: " + name, "invalid_component")
+    profile = operation["profile"]
+    # Unreal silently falls back to Custom for unknown presets. Resolve the
+    # project-specific name on a transient primitive before touching the SCS.
+    require(profile.strip() == profile and profile.casefold() not in {"none", "custom", ""},
+            "Expected a named collision preset", "invalid_collision_profile")
+    probe = unreal.new_object(unreal.BoxComponent)
+    probe.set_collision_profile_name(profile, False)
+    require(str(probe.get_collision_profile_name()).casefold() == profile.casefold(),
+            "Unknown collision preset: " + profile, "invalid_collision_profile")
+    component.modify()
+    component.set_collision_profile_name(profile, False)
+    actual = str(component.get_collision_profile_name())
+    require(actual.casefold() == profile.casefold(), "Collision preset not applied: " + name,
+            "collision_profile_mismatch")
+    return {"operation": "set_collision_profile", "component": name, "profile": actual}
+
+
 def set_component_material(components, operation):
     component_name = operation["component_name"]
     component = find_component(components, component_name)
@@ -1511,14 +1684,31 @@ def add_variable(blueprint, operation):
     require(isinstance(name, str) and name, "Variable name must be a non-empty string")
     variable_type = operation.get("variable_type", "bool")
     require(isinstance(variable_type, str), "Variable type must be a string")
-    basic_types = {"bool", "byte", "int", "int64", "float", "double", "string", "name", "text"}
+    basic_types = _CONTRACT["OPERATION_SCHEMAS"]["add_variable"]["properties"]["variable_type"]["enum"]
     normalized_type = variable_type.strip().lower()
     require(normalized_type in basic_types, "Unsupported Blueprint variable type: " + variable_type)
-    pin_type = unreal.BlueprintEditorLibrary.get_basic_type_by_name(normalized_type)
+    lib = unreal.BlueprintEditorLibrary
+    pin_type = (lib.get_struct_type(unreal.Vector.static_struct()) if normalized_type == "vector"
+                else lib.get_basic_type_by_name(normalized_type))
     require(pin_type is not None, "Could not resolve Blueprint variable type: " + variable_type)
-    added = unreal.BlueprintEditorLibrary.add_member_variable(blueprint, name, pin_type)
-    require(added, "Failed to add Blueprint variable: " + name)
-    return {"operation": "add_variable", "name": name, "variable_type": normalized_type}
+    container = operation.get("container", "scalar")
+    if container == "array":
+        pin_type = lib.get_array_type(pin_type)
+    existing = lib.get_member_variable_type(blueprint, name)
+    if existing is None:
+        require(lib.add_member_variable(blueprint, name, pin_type), "Failed to add Blueprint variable: " + name)
+    else:
+        mode = operation.get("conflict_mode", "fail")
+        require(mode in {"reuse", "update"}, "Blueprint variable already exists: " + name)
+        require(name in lib.list_member_variable_names(blueprint, False)
+                and existing.export_text() == pin_type.export_text(),
+                "Variable must be local and match the requested type and container: " + name)
+        require(mode == "update" or "instance_editable" not in operation,
+                "Use update to set instance_editable on an existing variable")
+    if "instance_editable" in operation:
+        lib.set_blueprint_variable_instance_editable(blueprint, name, operation["instance_editable"])
+    return {"operation": "add_variable", "name": name, "variable_type": normalized_type,
+            "container": container, "created": existing is None}
 
 
 def set_class_property(blueprint, operation):
@@ -1537,6 +1727,7 @@ def execute_edit_blueprint(arguments):
     require(blueprint is not None, "Blueprint not found: " + blueprint_path)
     subsystem, root_handle, components, component_handles = get_blueprint_components(blueprint)
     operation_results = []
+    pending_variables = False
     mark_changed(blueprint)
 
     for operation in arguments.get("operations", []):
@@ -1549,14 +1740,22 @@ def execute_edit_blueprint(arguments):
             )
         elif name == "set_component_property":
             result = set_component_property(components, operation)
+        elif name == "set_collision_profile":
+            result = set_collision_profile(components, operation)
         elif name == "set_component_material":
             result = set_component_material(components, operation)
         elif name == "set_component_transform":
             result = set_component_transform(components, operation)
         elif name == "set_class_property":
+            # Structural edits invalidate the generated class and its default object.
+            if pending_variables:
+                require(arguments.get("compile", True), "Compile new variables before setting defaults")
+                compile_blueprint_checked(blueprint)
+                pending_variables = False
             result = set_class_property(blueprint, operation)
         elif name == "add_variable":
             result = add_variable(blueprint, operation)
+            pending_variables |= result["created"] or "instance_editable" in operation
         else:
             raise RuntimeError("Unsupported Blueprint operation: " + str(name))
         operation_results.append(result)
@@ -1576,6 +1775,43 @@ def execute_edit_blueprint(arguments):
         "compile_status": compile_status,
         "saved": arguments.get("save", True),
     }
+
+
+def map_package(path, project_only=False):
+    root = 'Game' if project_only else '(?:Game|Engine)'
+    require(re.fullmatch('/' + root + r'(?:/\w+)*?/(?P<map>\w+)(?:\.(?P=map))?', path),
+            'Invalid map package path: ' + path)
+    return asset_package_path(path)
+
+
+def execute_open_level(arguments):
+    target = map_package(arguments['level'], project_only=True)
+    template = map_package(arguments['template']) if 'template' in arguments else None
+    editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+    levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    saving = unreal.EditorLoadingAndSavingUtils
+    require(not saving.get_dirty_map_packages() and not saving.get_dirty_content_packages(),
+            'Cannot switch levels with unsaved changes. Save them in Unreal first.', 'conflict')
+    if template:
+        require(not package_file_exists(target) and not unreal.EditorAssetLibrary.does_asset_exist(target),
+                'Destination already exists: ' + target, 'conflict')
+    source = template or target
+    # Commandlets can start before the registry has indexed engine templates.
+    if hasattr(unreal, 'AssetRegistryHelpers'):
+        unreal.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous([source.rsplit('/', 1)[0]])
+    info = unreal.EditorAssetLibrary.find_asset_data(source)
+    require(info and str(info.asset_class_path.asset_name) == 'World', 'Map not found or not a World: ' + source)
+    if template:
+        require(levels.new_level_from_template(target, template), 'Could not create level: ' + target)
+        mark_changed(target)
+    else:
+        current = editor.get_editor_world()
+        if not current or asset_package_path(current.get_path_name()) != target:
+            require(levels.load_level(target), 'Could not load level: ' + target)
+    world = editor.get_editor_world()
+    path = world.get_path_name() if world else ''
+    require(asset_package_path(path) == target, 'Unexpected active world after level.open: ' + path)
+    return {'world': path, 'created': bool(template)}
 
 
 def execute_spawn_actor(arguments):
@@ -1799,6 +2035,60 @@ def execute_create_primitive(arguments):
     return result
 
 
+def actor_collision_record(actor, component, mesh):
+    """Optional native evidence. Unsupported queries never imply collision exists."""
+    result = {}
+    queries = [('actor_enabled', lambda: bool(actor.get_actor_enable_collision())),
+               ('enabled', lambda: component.get_collision_enabled().name),
+               ('pawn_response', lambda: component.get_collision_response_to_channel(
+                   unreal.CollisionChannel.ECC_PAWN if hasattr(unreal.CollisionChannel, 'ECC_PAWN')
+                   else unreal.CollisionChannel.PAWN).name.removeprefix('ECR_'))]
+    if mesh is not None:
+        queries.extend([
+            ('simple_collision_count', lambda: int(unreal.get_editor_subsystem(
+                unreal.StaticMeshEditorSubsystem).get_simple_collision_count(mesh))),
+            ('trace_flag', lambda: mesh.get_editor_property('body_setup').get_editor_property('collision_trace_flag').name),
+        ])
+    for key, query in queries:
+        try:
+            value = query()
+            if key == 'simple_collision_count' and value < 0:
+                continue
+            result[key] = value
+        except Exception:
+            # Different Engine versions expose different reflected methods.
+            pass
+    flag = result.get('trace_flag')
+    if flag == 'CTF_USE_DEFAULT':
+        try:
+            flag = unreal.get_default_object(unreal.PhysicsSettings).get_editor_property(
+                'default_shape_complexity').name
+        except Exception:
+            flag = None
+    if flag and flag != 'CTF_USE_DEFAULT':
+        result['effective_trace_flag'] = flag
+    if mesh is not None:
+        try:
+            aggregate = mesh.get_editor_property('body_setup').get_editor_property('agg_geom')
+            boxes = aggregate.get_editor_property('box_elems')
+            others = [aggregate.get_editor_property(name) for name in (
+                'sphere_elems', 'sphyl_elems', 'convex_elems', 'tapered_capsule_elems',
+                'level_set_elems', 'skinned_level_set_elems')]
+            if not any(len(elements) for elements in others):
+                shapes = [{'center': vector_values(box.get_editor_property('center')),
+                           'rotation': rotator_values(box.get_editor_property('rotation')),
+                           'size': [float(box.get_editor_property(axis)) for axis in ('x', 'y', 'z')]}
+                          for box in boxes]
+                if all(all(math.isfinite(v) for field in shape.values() for v in field)
+                       and all(v > 0 for v in shape['size']) for shape in shapes):
+                    result['boxes'] = shapes
+                    result['simple_collision_count'] = len(shapes)
+        except Exception:
+            # Missing reflected geometry is unknown, including older Engine APIs.
+            pass
+    return result
+
+
 def actor_record(actor):
     result = {
         "name": actor.get_name(),
@@ -1822,8 +2112,11 @@ def actor_record(actor):
         if parent_label:
             result['attach_to'] = parent_label
     component = getattr(actor, 'static_mesh_component', None)
+    mesh = component.get_editor_property('static_mesh') if component is not None else None
+    collision = actor_collision_record(actor, component, mesh)
+    if collision:
+        result['collision'] = collision
     if component is not None:
-        mesh = component.get_editor_property('static_mesh')
         if mesh is not None:
             result['static_mesh'] = object_path(mesh)
             for shape, source in _CONTRACT['PRIMITIVE_ASSETS'].items():
@@ -2069,8 +2362,27 @@ def observe_play_step(world, step, previous):
         require(pawn.teleport(location, pawn.get_actor_rotation()), "Unreal could not move the Pawn", "move_failed")
         return {"kind": kind, "location": vector_values(pawn.get_actor_location()), "passed": True}
 
-    if kind == "input_action":
-        require(pawn is not None, "Local player no longer possesses a Pawn", "pawn_unavailable")
+    if kind in {"release_pawn", "repossess_pawn"}:
+        controller = statics.get_player_controller(world, 0)
+        require(controller is not None and controller.has_authority(), "Possession tests require a local authoritative controller", "controller_unavailable")
+        if kind == "release_pawn":
+            require(pawn is not None, "No possessed Pawn to release", "pawn_unavailable")
+            identity = object_path(pawn)
+            controller.un_possess()
+            passed = statics.get_player_pawn(world, 0) is None
+        else:
+            release = next((r for r in reversed(previous) if r["kind"] == "release_pawn"), None)
+            require(release and pawn is None, "No released Pawn or another Pawn has taken control", "pawn_changed")
+            identity = release["pawn"]
+            matches = [actor for actor in statics.get_all_actors_of_class(world, unreal.Pawn)
+                       if object_path(actor) == identity]
+            require(len(matches) == 1 and matches[0].get_controller() is None,
+                    "Released Pawn unavailable or now controlled", "pawn_changed")
+            controller.possess(matches[0])
+            passed = statics.get_player_pawn(world, 0) == matches[0]
+        return {"kind": kind, "pawn": identity, "passed": passed}
+
+    if kind in {"input_action", "assert_mapping_context"}:
         subsystem_type = getattr(unreal, "EnhancedInputLocalPlayerSubsystem", None)
         require(subsystem_type is not None, "Enhanced Input is unavailable", "input_unavailable")
         controller = statics.get_player_controller(world, 0)
@@ -2078,6 +2390,16 @@ def observe_play_step(world, step, previous):
         subsystem = library.call_method("GetLocalPlayerSubSystemFromPlayerController",
                                         args=(controller, subsystem_type.static_class()))
         require(subsystem is not None, "The local player has no Enhanced Input subsystem", "input_unavailable")
+        if kind == "assert_mapping_context":
+            context = unreal.load_asset(validate_game_path(asset_package_path(step["asset"])))
+            require(isinstance(context, unreal.InputMappingContext), "Expected an Input Mapping Context", "invalid_input_context")
+            priority = subsystem.has_mapping_context(context)
+            # Unreal Python projects a bool return with an out parameter to
+            # the out value on success and None on failure. Priority 0 is valid.
+            active = priority if type(priority) is bool else priority is not None
+            return {"kind": kind, "asset": object_path(context), "active": active,
+                    "priority": priority, "passed": active == step["active"]}
+        require(pawn is not None, "Local player no longer possesses a Pawn", "pawn_unavailable")
         action = unreal.load_asset(validate_read_asset_path(step["asset"]))
         require(isinstance(action, unreal.InputAction), "Expected an existing Enhanced Input Action asset", "invalid_input_action")
         origin = vector_values(pawn.get_actor_location())
@@ -2106,6 +2428,23 @@ def observe_play_step(world, step, previous):
         target = pawn if selector == "pawn" else statics.get_game_mode(world)
         require(target is not None, "Play target is unavailable: " + selector, "play_target_unavailable")
 
+    if kind in {"capture_transform", "assert_transform_delta"}:
+        identity = object_path(target)
+        position = vector_values(target.get_actor_location())
+        rotation = rotator_values(target.get_actor_rotation())
+        if kind == "capture_transform":
+            return {"kind": kind, "target": identity, "location": position, "rotation": rotation, "passed": True}
+        baseline = next((item for item in reversed(previous) if item['kind'] == 'capture_transform'
+                         and item['target'] == identity), None)
+        require(baseline is not None, "Capture the same actor transform first", "missing_transform_baseline")
+        dx, dy, dz = [v-b for v, b in zip(position, baseline['location'])]
+        delta = dict(zip(('pitch', 'yaw', 'roll'), ((v-b+180) % 360-180
+                                                    for v, b in zip(rotation, baseline['rotation']))))
+        delta.update(x=dx, y=dy, z=dz, horizontal=math.hypot(dx, dy), distance=math.hypot(dx, dy, dz))
+        actual = delta[step['axis']]
+        return {'kind': kind, 'target': identity, 'axis': step['axis'], 'actual': actual,
+                'expected': step['value'], 'operator': step['operator'],
+                'passed': actual >= step['value'] if step['operator'] == 'gte' else actual <= step['value']}
     if kind == "assert_overlap":
         require(pawn is not None, "Local player no longer possesses a Pawn", "pawn_unavailable")
         actual = target.is_overlapping_actor(pawn)
@@ -2137,6 +2476,27 @@ def observe_play_step(world, step, previous):
     return {"kind": kind, "target": object_path(target), "expected": expected, "actual": actual, "passed": passed}
 
 
+def advance_play_step(world, step, previous, state, now):
+    """Advance once per Slate tick. Preserve the initial input origin across held frames."""
+    started = state.setdefault('started', now)
+    elapsed = now - started
+    if step['kind'] == 'wait':
+        return {'kind': 'wait', 'seconds': elapsed, 'passed': True} if elapsed >= step['seconds'] else None
+    if step['kind'] == 'input_action':
+        if 'input' in state and elapsed >= step.get('duration', 0):
+            return dict(state['input'], duration=elapsed)
+        observation = observe_play_step(world, step, previous)
+        initial = state.setdefault('input', observation)
+        require(initial['pawn'] == observation['pawn'], 'Possession changed during input', 'pawn_changed')
+        for action in step.get('concurrent', []):
+            observe_play_step(world, dict(action, kind='input_action'), previous)
+        if step.get('concurrent'):
+            initial['concurrent'] = step['concurrent']
+        return None if 'duration' in step else initial
+    observation = observe_play_step(world, step, previous)
+    return observation if observation['passed'] or elapsed >= step.get('timeout', 2) else None
+
+
 def verify_startup(command, result):
     args = command["arguments"]
     editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
@@ -2151,7 +2511,7 @@ def verify_startup(command, result):
     stopping = False
     steps = args.get("steps", [])
     step_results = []
-    step_deadline = None
+    step_state = None
 
     def finish():
         unreal.unregister_slate_post_tick_callback(handle)
@@ -2166,7 +2526,7 @@ def verify_startup(command, result):
         write_result(result)
 
     def tick(delta):
-        nonlocal deadline, observed, error, stopping, step_deadline
+        nonlocal deadline, observed, error, stopping, step_state
         if stopping:
             if not level.is_in_play_in_editor() and editor.get_game_world() is None:
                 finish()
@@ -2176,16 +2536,17 @@ def verify_startup(command, result):
             return
         try:
             world = editor.get_game_world()
-            if step_deadline is not None:
+            if step_state is not None:
                 require(object_path(world) == observed["world"], "The Play world ended or changed", "play_world_changed")
+                require(time.monotonic() < deadline, 'Play scenario exceeded the execution limit', 'play_timeout')
                 index = len(step_results)
-                observation = observe_play_step(world, steps[index], step_results)
-                if observation["passed"] or time.monotonic() >= step_deadline:
+                observation = advance_play_step(world, steps[index], step_results, step_state, time.monotonic())
+                if observation is not None:
                     step_results.append({"index": index, **observation})
                     require(observation["passed"], f"Play step {index + 1} did not match its expected value",
                             "play_assertion_failed")
                     stopping = len(step_results) == len(steps)
-                    step_deadline = time.monotonic() + 2
+                    step_state = {}
             elif world is not None:
                 observed = execute_inspect_play_gameplay({})
                 if observed["pawn"] is not None:
@@ -2194,7 +2555,8 @@ def verify_startup(command, result):
                             "Play started with a different world, GameMode or Pawn", "startup_mismatch")
                     if steps:
                         observed["steps"] = step_results
-                        step_deadline = time.monotonic() + 2
+                        step_state = {}
+                        deadline = time.monotonic() + 95
                     else:
                         stopping = True
                 elif time.monotonic() >= deadline:
@@ -2276,13 +2638,23 @@ def graph_position(arguments):
     return unreal.Vector2D(float(position[0]), float(position[1]))
 
 
+def available_actions():
+    actions = set(ACTION_HANDLERS)
+    bridge = getattr(unreal, "UnrealCodexGraphLibrary", None)
+    for method in ("add_event_input", "refresh_node"):
+        if not callable(getattr(bridge, method, None)):
+            actions.discard("blueprint.graph." + method)
+    return sorted(actions)
+
+
 def execute_system_capabilities(arguments):
     bridge = getattr(unreal, "UnrealCodexGraphLibrary", None)
     data = {
         "harness_version": HARNESS_VERSION,
         "engine_version": str(unreal.SystemLibrary.get_engine_version()),
         "graph_bridge_available": bridge is not None,
-        "actions": sorted(ACTION_HANDLERS),
+        "actions": available_actions(),
+        "object_call_contracts": FUNCTION_POLICIES,
         "contract_version": _CONTRACT["CONTRACT_VERSION"],
         "contract_fingerprint": _CONTRACT["CONTRACT_FINGERPRINT"],
     }
@@ -2293,13 +2665,15 @@ def execute_system_capabilities(arguments):
             data.update(editor_process=os.getpid(), editor_world=object_path(editor.get_editor_world()))
     if bridge is not None:
         data["graph_bridge"] = parse_graph_result(bridge.get_capabilities())
+        if hasattr(unreal, "ScopedInputMappingComponent"):
+            data["scoped_input_component"] = unreal.ScopedInputMappingComponent.static_class().get_path_name()
     return data
 
 
 def execute_describe_actions(arguments):
     return {
         "harness_version": HARNESS_VERSION,
-        "actions": _CONTRACT["describe_contract"](),
+        "actions": _CONTRACT["describe_contract"](available_actions()),
         "contract_version": _CONTRACT["CONTRACT_VERSION"],
         "contract_fingerprint": _CONTRACT["CONTRACT_FINGERPRINT"],
         "document_options": {
@@ -2315,6 +2689,11 @@ def execute_graph_inspect(arguments):
         graph_bridge().inspect_graph(arguments["blueprint"], arguments.get("graph", "EventGraph"))
     )
     nodes = {node['guid']: node for node in result.get('nodes', [])}
+    def identity(node):
+        return {key: node[key] for key in ('function_name', 'owner_class', 'input_action') if node.get(key)}
+    result['pins'] = [
+        {'node_guid': node['guid'], 'node_title': node['title'], 'node_class': node['class'], **identity(node), **pin}
+        for node in nodes.values() for pin in node.get('pins', [])]
     connections = []
     for node in nodes.values():
         for pin in node.get('pins', []):
@@ -2325,8 +2704,8 @@ def execute_graph_inspect(arguments):
                 if separator and guid in nodes:
                     destination = nodes[guid]
                     connections.append({
-                        'from': {'guid': node['guid'], 'class': node['class'], 'title': node['title'], 'pin': pin['name']},
-                        'to': {'guid': guid, 'class': destination['class'], 'title': destination['title'], 'pin': name},
+                        'from': {'guid': node['guid'], 'class': node['class'], 'title': node['title'], 'pin': pin['name'], **identity(node)},
+                        'to': {'guid': guid, 'class': destination['class'], 'title': destination['title'], 'pin': name, **identity(destination)},
                     })
     result['connections'] = connections
     return result
@@ -2334,6 +2713,43 @@ def execute_graph_describe(arguments):
     return parse_graph_result(
         graph_bridge().describe_graph(arguments["blueprint"], arguments.get("graph", "EventGraph"))
     )
+
+
+def execute_graph_search_functions(arguments):
+    """Resolve reflected identities without loading assets or invoking the functions."""
+    terms = set(re.findall(r'[\w]+', arguments['query'].casefold()))
+    require(terms, 'Specify a function name or keyword')
+    owner_filter = arguments.get('owner_class')
+    matches = []
+    for function in unreal.ObjectIterator(unreal.Function):
+        name = function.get_name()
+        folded = name.casefold()
+        if not any(term in folded for term in terms):
+            continue
+        owner = function.get_outer()
+        if not isinstance(owner, unreal.Class):
+            continue
+        path = owner.get_path_name()
+        if not path.startswith(('/Script/', '/Game/')) or (owner_filter and owner_filter != path):
+            continue
+        matches.append((folded not in terms, name, path, function.get_path_name(), owner))
+    matches.sort(key=lambda row: row[:4])
+    offset = min(arguments.get('offset', 0), len(matches))
+    limit = arguments.get('limit', 20)
+    page = []
+    for _, name, path, identity, owner in matches[offset:offset+limit]:
+        record = {'owner_class': path, 'function': name, 'path': identity}
+        # A Python wrapper signature is a hint, never a declaration of K2 pins.
+        try:
+            wrapper = unreal.get_type_from_class(owner)
+            method = re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', name).lower()
+            doc = getattr(getattr(wrapper, method, None), '__doc__', None)
+            if doc and doc.strip():
+                record['python_signature'] = doc.strip().splitlines()[0][:500]
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+        page.append(record)
+    return {'matches': page, 'total': len(matches), 'offset': offset, 'has_more': offset + limit < len(matches)}
 
 
 def execute_graph_search_nodes(arguments):
@@ -2377,6 +2793,21 @@ def execute_graph_add_node(arguments):
     GRAPH_NODE_ALIASES[graph_alias_key(blueprint_path, graph_name, node_id)] = result["node_guid"]
     result["node_id"] = node_id
     return result
+
+
+def execute_graph_add_event_input(arguments):
+    blueprint = arguments["blueprint"]
+    graph = arguments.get("graph", "EventGraph")
+    node = resolve_graph_node(blueprint, graph, arguments["node"])
+    return graph_mutation("add_event_input", blueprint, graph, node,
+                          arguments["parameter_name"], arguments["parameter_type"])
+
+
+def execute_graph_refresh_node(arguments):
+    blueprint = arguments["blueprint"]
+    graph = arguments.get("graph", "EventGraph")
+    node = resolve_graph_node(blueprint, graph, arguments["node"])
+    return graph_mutation("refresh_node", blueprint, graph, node)
 
 
 def execute_graph_connect(arguments):
@@ -2507,15 +2938,19 @@ ACTION_HANDLERS = {
     "backend.describe": execute_backend_describe,
     "backend.operation": execute_backend_operation,
     "graph.search_nodes": execute_graph_search_nodes,
+    "graph.search_functions": execute_graph_search_functions,
     "graph.describe_node": execute_graph_describe_node,
     "blueprint.compile": execute_compile_blueprint,
     "blueprint.edit": execute_edit_blueprint,
     "blueprint.graph.inspect": execute_graph_inspect,
     "blueprint.graph.add_node": execute_graph_add_node,
+    "blueprint.graph.add_event_input": execute_graph_add_event_input,
+    "blueprint.graph.refresh_node": execute_graph_refresh_node,
     "blueprint.graph.connect": execute_graph_connect,
     "blueprint.graph.set_pin_value": execute_graph_set_pin_value,
     "blueprint.graph.remove_node": execute_graph_remove_node,
     "blueprint.graph.disconnect": execute_graph_disconnect,
+    "level.open": execute_open_level,
     "level.inspect": execute_inspect_level,
     "level.raycast": execute_raycast,
     "gameplay.inspect_level": execute_inspect_level_gameplay,
@@ -2558,7 +2993,7 @@ def execute_command(command):
     arguments = resolve_result_reference(command.get("arguments", {}))
     validate_action_arguments(action, arguments, allow_refs=False)
     log("Executing: " + command_id + " -> " + action)
-    if _CONTRACT["is_mutating"](command) and action != "recipe.execute" and ACTIVE_RECIPE_TRANSACTION is None:
+    if _CONTRACT["is_mutating"](command) and action not in {"recipe.execute", "level.open"} and ACTIVE_RECIPE_TRANSACTION is None:
         transaction = unreal.ScopedEditorTransaction("Codex: " + action)
         try:
             data = handler(arguments)
@@ -2576,7 +3011,17 @@ def execute_command(command):
     return result
 
 
-def frame_and_capture_scene(command_results, run_id):
+def capture_camera_position(center, extent, azim, view=0):
+    radius = max(math.sqrt(sum(v*v for v in extent)), 60.0)
+    distance = max(160.0, 1.75 * radius)
+    elevation = math.radians(55 if view == 1 else 22)
+    azimuth = azim + (math.pi/2 if view == 1 else 0)
+    return [center[0]+distance*math.cos(elevation)*math.cos(azimuth),
+            center[1]+distance*math.cos(elevation)*math.sin(azimuth),
+            center[2]+distance*math.sin(elevation)]
+
+
+def frame_and_capture_scene(command_results, run_id, request=None):
     if not hasattr(unreal, "UnrealEditorSubsystem") or not hasattr(unreal, "EditorActorSubsystem"):
         return None
     scene_actions = {"level.create_primitive", "level.spawn_actor", "level.set_actor_transform"}
@@ -2590,14 +3035,15 @@ def frame_and_capture_scene(command_results, run_id):
             labels.add(data.get("actor_label") or data.get("label"))
         if data.get("actor_name") or data.get("name"):
             names.add(data.get("actor_name") or data.get("name"))
-    if not labels and not names:
+    paths = set((request or {}).get('actor_paths', []))
+    if not labels and not names and not paths:
         return None
     try:
         actor_sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
         all_actors = actor_sub.get_all_level_actors()
         matched = [
             a for a in all_actors
-            if a.get_name() in names or a.get_actor_label() in labels
+            if a.get_path_name() in paths or a.get_name() in names or a.get_actor_label() in labels
         ]
         if not matched:
             return None
@@ -2624,9 +3070,6 @@ def frame_and_capture_scene(command_results, run_id):
                 maxs[i] = max(maxs[i], o[i] + max(e[i], 5.0))
         center = [(mins[i] + maxs[i]) * 0.5 for i in range(3)]
         extent = [(maxs[i] - mins[i]) * 0.5 for i in range(3)]
-        radius = max(math.sqrt(extent[0] ** 2 + extent[1] ** 2 + extent[2] ** 2), 60.0)
-        dist = max(160.0, 1.75 * radius)
-        elev = math.radians(22.0)
         azim = math.radians(-142.0)
         for a in all_actors:
             if "DirectionalLight" in a.get_class().get_path_name() and hasattr(a, "get_actor_forward_vector"):
@@ -2634,11 +3077,7 @@ def frame_and_capture_scene(command_results, run_id):
                 if abs(fwd[0]) + abs(fwd[1]) > 1e-3:
                     azim = math.atan2(-fwd[1], -fwd[0]) + math.radians(28.0)
                 break
-        cam_xyz = [
-            center[0] + dist * math.cos(elev) * math.cos(azim),
-            center[1] + dist * math.cos(elev) * math.sin(azim),
-            center[2] + dist * math.sin(elev),
-        ]
+        cam_xyz = capture_camera_position(center, extent, azim, (request or {}).get('view', 0))
         cam_loc = make_vector(cam_xyz, [200.0, 200.0, 150.0])
         center_vec = make_vector(center, [0.0, 0.0, 50.0])
         if hasattr(unreal, "MathLibrary") and hasattr(unreal.MathLibrary, "find_look_at_rotation"):
@@ -2649,6 +3088,8 @@ def frame_and_capture_scene(command_results, run_id):
         if editor_sub is not None and hasattr(editor_sub, "set_level_viewport_camera_info"):
             editor_sub.set_level_viewport_camera_info(cam_loc, cam_rot)
         info = {
+            'view': (request or {}).get('view', 0),
+            'actor_paths': sorted(a.get_path_name() for a in matched),
             "framed_actors": len(matched),
             "camera_location": [round(x, 2) for x in cam_xyz],
             "camera_rotation": [round(x, 2) for x in rotator_values(cam_rot)],
@@ -2686,6 +3127,30 @@ def frame_and_capture_scene(command_results, run_id):
         return None
 
 
+def dirty_project_packages():
+    saving = unreal.EditorLoadingAndSavingUtils
+    return {package.get_name(): package
+            for package in list(saving.get_dirty_content_packages()) + list(saving.get_dirty_map_packages())
+            if package.get_name().startswith("/Game/")}
+
+
+def auto_save_command_result(command_result, dirty_before, owned_packages):
+    dirty_after = dirty_project_packages()
+    changed = {path.split(':', 1)[0].split('.', 1)[0]
+               for path in command_result.get('changed_objects', []) if path.startswith('/Game/')}
+    owned = set(owned_packages)
+    packages = sorted((dirty_after.keys() - dirty_before.keys()) |
+                      (dirty_after.keys() & changed & owned))
+    if packages:
+        require(unreal.EditorLoadingAndSavingUtils.save_packages(
+            [dirty_after[path] for path in packages], False
+        ), "Could not auto-save changed packages: " + ", ".join(packages), "auto_save_failed")
+        require(not set(packages).intersection(dirty_project_packages()),
+                'Auto-save returned success but packages remain dirty: ' + ', '.join(packages),
+                'auto_save_unconfirmed')
+        command_result["auto_saved_packages"] = packages
+
+
 def main():
     global RESULT_CONTEXT
     RESULT_CONTEXT = {}
@@ -2712,6 +3177,7 @@ def main():
         document, recipe_summaries = expand_document_recipes(document)
         result["recipes"] = recipe_summaries
         commands = validate_document(document)
+        RESULT_CONTEXT['_viewport_request'] = document.get('viewport_capture')
         if len(commands) == 1 and commands[0]["action"] == "gameplay.verify_startup" and not document.get("dry_run"):
             verify_startup(commands[0], result)
             return
@@ -2764,7 +3230,18 @@ def main():
                 result["errors"].append(error_record(dependency_error, command_id))
                 continue
             try:
+                auto_save = (document.get("auto_save") and _CONTRACT["is_mutating"](command)
+                             and command["action"] not in {"project.save", "asset.save", "level.open"}
+                             and command.get("arguments", {}).get("save") is not False)
+                if auto_save:
+                    CURRENT_CHANGED_OBJECTS.clear()
+                    dirty_before = dirty_project_packages()
                 command_result = execute_command(command)
+                if auto_save and not command_result.get("skipped"):
+                    owned = set(document.get('auto_save_owned_packages', []))
+                    owned.update(path for row in result['commands'] if row.get('success')
+                                 for path in row.get('auto_saved_packages', []))
+                    auto_save_command_result(command_result, dirty_before, owned)
                 result["commands"].append(command_result)
                 merge_changed(result["changed_objects"], command_result["changed_objects"])
                 command_status[command_id] = bool(command_result.get("success")) and not command_result.get("skipped", False)
@@ -2796,7 +3273,8 @@ def main():
 
 def write_result(result):
     if result["success"] and not result.get("dry_run"):
-        capture = frame_and_capture_scene(result["commands"], result["run_id"])
+        capture = frame_and_capture_scene(result["commands"], result["run_id"],
+                                          RESULT_CONTEXT.get('_viewport_request'))
         if capture is not None:
             result["viewport_capture"] = capture
     result["audit_path"] = RESULT_FILE

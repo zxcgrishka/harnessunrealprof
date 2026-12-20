@@ -3,13 +3,19 @@
   "Version": 1,
   "VersionName": "0.1.0",
   "FriendlyName": "Unreal Codex Graph",
-  "Description": "UE 5.8 editor-only Blueprint graph bridge for the Unreal Codex JSON harness.",
+  "Description": "UE 5.8 Blueprint graph authoring bridge and scoped Enhanced Input lifecycle support.",
   "Category": "Scripting",
   "CreatedBy": "unreal-codex-harness contributors",
   "EnabledByDefault": true,
   "CanContainContent": false,
   "IsBetaVersion": true,
+  "Plugins": [{ "Name": "EnhancedInput", "Enabled": true }],
   "Modules": [
+    {
+      "Name": "UnrealCodexInput",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    },
     {
       "Name": "UnrealCodexGraph",
       "Type": "Editor",

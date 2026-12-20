@@ -146,10 +146,11 @@ class RuntimeSafetyTests(unittest.TestCase):
 
     def test_malformed_late_reply_cannot_clear_pending(self):
         with tempfile.TemporaryDirectory() as root:
-            transport = FileExecutionTransport(root, timeout=0.01, poll_interval=0.001)
-            with self.assertRaises(UnrealExecutionError):
-                transport.submit({"commands": []})
-            pending = json.loads(transport.pending_path.read_text())
+            transport = FileExecutionTransport(root)
+            pending = {"format_version": "1.0", "run_id": "pending", "commands": []}
+            transport.input_path.parent.mkdir(parents=True)
+            for path in (transport.input_path, transport.pending_path):
+                path.write_text(json.dumps(pending), encoding="utf-8")
             original = transport.input_path.read_bytes()
             for reply in ({"run_id": pending["run_id"]}, {"run_id": pending["run_id"], "success": True, "commands": [], "execution_status": "unknown"}):
                 transport.result_path.write_text(json.dumps(reply))

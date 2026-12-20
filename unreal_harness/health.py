@@ -224,7 +224,8 @@ def task_readiness(project, planner, capabilities, *, required_actions=(), probe
         try:
             result = planner.probe_capabilities(refresh=True)
             if not isinstance(result, dict) or result.get('schema_constraint_probe') is not True:
-                raise ValueError('Provider did not demonstrate constrained generation')
+                detail = result.get('probe_error') if isinstance(result, dict) else None
+                raise ValueError(detail or 'Провайдер не подтвердил соблюдение JSON Schema. Проверьте /probe и /profile.')
             checks.append({'name': 'inference', 'status': 'pass', 'message': 'Live constrained generation succeeded',
                            'evidence': result})
         except (AttributeError, OSError, RuntimeError, ValueError) as exc:

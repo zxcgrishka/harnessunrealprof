@@ -9,6 +9,20 @@ from unreal_harness.providers import OpenAICompatiblePlanner, ActionSelection
 
 
 class ActorTargetTests(unittest.TestCase):
+    def test_future_play_does_not_force_game_start_during_asset_authoring(self):
+        task = "Implement the player movement component for a playable game"
+        context = {"phase": "research", "history": [], "criteria": [], "read_only": False,
+                   "steps_remaining": 5, "host_discovery": True, "action_catalog": describe_contract()}
+        for later, requested in ((True, False), (False, False), (True, True)):
+            planner = OpenAICompatiblePlanner(model="fixture", profile={"probe_schema": False})
+            planner.prompt_context = {"current_task": task, "verification": "inspect", "later_play": later}
+            selected = ActionSelection({"blueprint.create", "gameplay.verify_startup"}, playable=True)
+            with patch.object(planner, "_select_actions", return_value=selected):
+                planner.next_step(task, dict(context, play_requested=requested))
+            scope = planner._resolved_capability_scope
+            self.assertEqual(scope["playable"], requested or not later)
+            self.assertEqual("gameplay.verify_startup" in scope["actions"], requested or not later)
+
     def test_find_is_read_only_unless_followed_by_an_edit(self):
         from unreal_harness.policy import infer_read_only
         self.assertTrue(infer_read_only("Найди актор с меткой Test"))

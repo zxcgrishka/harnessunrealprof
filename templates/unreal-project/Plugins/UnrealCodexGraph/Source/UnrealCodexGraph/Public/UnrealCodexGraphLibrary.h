@@ -76,6 +76,13 @@ public:
     static FString RemoveNode(const FString& BlueprintPath, const FString& GraphName, const FString& NodeGuid);
 
     UFUNCTION(BlueprintCallable, Category = "Unreal Codex|Blueprint Graph")
+    static FString AddEventInput(const FString& BlueprintPath, const FString& GraphName, const FString& NodeGuid,
+        const FString& ParameterName, const FString& ParameterType);
+
+    UFUNCTION(BlueprintCallable, Category = "Unreal Codex|Blueprint Graph")
+    static FString RefreshNode(const FString& BlueprintPath, const FString& GraphName, const FString& NodeGuid);
+
+    UFUNCTION(BlueprintCallable, Category = "Unreal Codex|Blueprint Graph")
     static FString DisconnectPins(
         const FString& BlueprintPath,
         const FString& GraphName,

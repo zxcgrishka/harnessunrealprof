@@ -5,7 +5,7 @@
       "name": "asset.create",
       "mutates": true,
       "mutating": true,
-      "description": "Create an asset with a discovered class or factory; inspect supported types first.",
+      "description": "Create assets by class or factory. For static mesh geometry use asset.duplicate from /Engine/BasicShapes instead.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -98,7 +98,7 @@
       ],
       "result_schema": {},
       "usage": {
-        "purpose": "Create an asset with a discovered class or factory; inspect supported types first.",
+        "purpose": "Create assets by class or factory. For static mesh geometry use asset.duplicate from /Engine/BasicShapes instead.",
         "required_arguments": [
           "folder",
           "name"
@@ -124,7 +124,7 @@
       "name": "asset.describe_types",
       "mutates": false,
       "mutating": false,
-      "description": "Discover available asset types and factories before generic asset creation.",
+      "description": "Find types and factories by class or factory path. Matches any space-separated query term before pagination.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -137,6 +137,10 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1000000
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1
           },
           "conflict_mode": {
             "type": "string",
@@ -159,9 +163,80 @@
       "discovery": [],
       "verification_actions": null,
       "discovery_probes": [],
-      "result_schema": {},
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "classes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "classes_total": {
+            "type": "number"
+          },
+          "classes_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "classes_has_more": {
+            "type": "boolean"
+          },
+          "factories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "factory": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "class": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/"
+                    },
+                    {
+                      "const": null
+                    }
+                  ]
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "factories_total": {
+            "type": "number"
+          },
+          "factories_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "factories_has_more": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "usage": {
-        "purpose": "Discover available asset types and factories before generic asset creation.",
+        "purpose": "Find types and factories by class or factory path. Matches any space-separated query term before pagination.",
         "required_arguments": [],
         "access": "read",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
@@ -184,14 +259,32 @@
       "name": "asset.duplicate",
       "mutates": true,
       "mutating": true,
-      "description": "Duplicate an existing asset to a new destination; inspect both paths first.",
+      "description": "Copy a /Game asset or built-in /Engine/BasicShapes primitive to a new /Game path. Save and inspect geometry.",
       "arguments_schema": {
         "type": "object",
         "properties": {
           "source": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "^/Game(?:/|$)"
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^/Game(?:/|$)"
+              },
+              {
+                "enum": [
+                  "/Engine/BasicShapes/Cone",
+                  "/Engine/BasicShapes/Cone.Cone",
+                  "/Engine/BasicShapes/Cube",
+                  "/Engine/BasicShapes/Cube.Cube",
+                  "/Engine/BasicShapes/Cylinder",
+                  "/Engine/BasicShapes/Cylinder.Cylinder",
+                  "/Engine/BasicShapes/Plane",
+                  "/Engine/BasicShapes/Plane.Plane",
+                  "/Engine/BasicShapes/Sphere",
+                  "/Engine/BasicShapes/Sphere.Sphere"
+                ]
+              }
+            ]
           },
           "destination": {
             "type": "string",
@@ -237,7 +330,7 @@
       ],
       "result_schema": {},
       "usage": {
-        "purpose": "Duplicate an existing asset to a new destination; inspect both paths first.",
+        "purpose": "Copy a /Game asset or built-in /Engine/BasicShapes primitive to a new /Game path. Save and inspect geometry.",
         "required_arguments": [
           "source",
           "destination"
@@ -320,6 +413,15 @@
             "pattern": "^/"
           },
           "asset_class": {},
+          "lod_count": {
+            "type": "number"
+          },
+          "lod0_vertices": {
+            "type": "number"
+          },
+          "lod0_triangles": {
+            "type": "number"
+          },
           "exists_on_disk": {
             "anyOf": [
               {
@@ -920,7 +1022,7 @@
       "name": "blueprint.edit",
       "mutates": true,
       "mutating": true,
-      "description": "Edit components or variables using the listed operation schemas; compile and save default to true.",
+      "description": "Edit components or variables. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -990,8 +1092,18 @@
                         "double",
                         "string",
                         "name",
-                        "text"
+                        "text",
+                        "vector"
                       ]
+                    },
+                    "container": {
+                      "enum": [
+                        "scalar",
+                        "array"
+                      ]
+                    },
+                    "instance_editable": {
+                      "type": "boolean"
                     },
                     "conflict_mode": {
                       "type": "string",
@@ -1038,6 +1150,37 @@
                     "component_name",
                     "property",
                     "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {
+                      "const": "set_collision_profile"
+                    },
+                    "component_name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "profile": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1023
+                    },
+                    "conflict_mode": {
+                      "type": "string",
+                      "enum": [
+                        "fail",
+                        "reuse",
+                        "update"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "component_name",
+                    "profile"
                   ],
                   "additionalProperties": false
                 },
@@ -1204,7 +1347,7 @@
       "discovery_probes": [],
       "result_schema": {},
       "usage": {
-        "purpose": "Edit components or variables using the listed operation schemas; compile and save default to true.",
+        "purpose": "Edit components or variables. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
         "required_arguments": [
           "blueprint",
           "operations"
@@ -1213,6 +1356,105 @@
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
         "result": "Native results for declared component/variable operations; compile/save follow arguments.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "blueprint.graph.add_event_input",
+      "mutates": true,
+      "mutating": true,
+      "description": "Add a typed parameter to an existing Custom Event by GUID. Compile its Blueprint and inspect caller pins before wiring.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "graph": {
+            "type": "string",
+            "minLength": 1
+          },
+          "node": {
+            "type": "string",
+            "minLength": 1
+          },
+          "parameter_name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "parameter_type": {
+            "enum": [
+              "float",
+              "bool",
+              "int",
+              "string",
+              "vector",
+              "rotator",
+              "name"
+            ]
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "blueprint",
+          "node",
+          "parameter_name",
+          "parameter_type"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "blueprint_graph_add_event_input",
+        "action": "blueprint.graph.add_event_input",
+        "arguments": {
+          "blueprint": "/Game/Examples/Example.Example",
+          "node": "Example",
+          "parameter_name": "Example",
+          "parameter_type": "float"
+        }
+      },
+      "workflow": "graphs",
+      "discovery": [
+        "blueprint.graph.inspect"
+      ],
+      "verification_actions": [
+        "blueprint.graph.inspect",
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Add a typed parameter to an existing Custom Event by GUID. Compile its Blueprint and inspect caller pins before wiring.",
+        "required_arguments": [
+          "blueprint",
+          "node",
+          "parameter_name",
+          "parameter_type"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
         "side_effects": "May change project objects; save behavior follows the action contract.",
         "permissions": [
           "project.write"
@@ -1471,6 +1713,24 @@
                   "struct_path"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "enhanced_input_action"
+                  },
+                  "action": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^/Game(?:/|$)"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "action"
+                ],
+                "additionalProperties": false
               }
             ]
           },
@@ -1515,7 +1775,8 @@
       "discovery": [
         "asset.search",
         "blueprint.graph.inspect",
-        "graph.describe_node"
+        "graph.describe_node",
+        "graph.search_functions"
       ],
       "verification_actions": [
         "blueprint.graph.inspect",
@@ -1852,7 +2113,261 @@
       "discovery": [],
       "verification_actions": null,
       "discovery_probes": [],
-      "result_schema": {},
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "graph": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "input_action": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/Game(?:/|$)"
+                },
+                "function_name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "owner_class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "guid": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "pins": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "direction": {
+                        "enum": [
+                          "input",
+                          "output"
+                        ]
+                      },
+                      "category": {
+                        "type": "string"
+                      },
+                      "subcategory": {
+                        "type": "string"
+                      },
+                      "default_value": {
+                        "type": "string"
+                      },
+                      "linked_to": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "minItems": 0,
+                        "maxItems": 2000
+                      }
+                    },
+                    "required": [],
+                    "additionalProperties": false
+                  },
+                  "minItems": 0,
+                  "maxItems": 2000
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "pins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "input_action": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/Game(?:/|$)"
+                },
+                "function_name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "owner_class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "node_guid": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "node_title": {
+                  "type": "string"
+                },
+                "node_class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "direction": {
+                  "enum": [
+                    "input",
+                    "output"
+                  ]
+                },
+                "category": {
+                  "type": "string"
+                },
+                "subcategory": {
+                  "type": "string"
+                },
+                "default_value": {
+                  "type": "string"
+                },
+                "linked_to": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0,
+                  "maxItems": 2000
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "object",
+                  "properties": {
+                    "input_action": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/Game(?:/|$)"
+                    },
+                    "function_name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "owner_class": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/"
+                    },
+                    "guid": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "class": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "pin": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                },
+                "to": {
+                  "type": "object",
+                  "properties": {
+                    "input_action": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/Game(?:/|$)"
+                    },
+                    "function_name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "owner_class": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/"
+                    },
+                    "guid": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "class": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "pin": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "usage": {
         "purpose": "Inspect a Blueprint graph's current nodes, pins and connections.",
         "required_arguments": [
@@ -1865,6 +2380,83 @@
         "side_effects": "No project mutation.",
         "permissions": [
           "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "blueprint.graph.refresh_node",
+      "mutates": true,
+      "mutating": true,
+      "description": "Reconstruct an inspected function call by GUID after the called signature changes, then inspect its pins.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "graph": {
+            "type": "string",
+            "minLength": 1
+          },
+          "node": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "blueprint",
+          "node"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "blueprint_graph_refresh_node",
+        "action": "blueprint.graph.refresh_node",
+        "arguments": {
+          "blueprint": "/Game/Examples/Example.Example",
+          "node": "Example"
+        }
+      },
+      "workflow": "graphs",
+      "discovery": [
+        "blueprint.graph.inspect"
+      ],
+      "verification_actions": [
+        "blueprint.graph.inspect",
+        "blueprint.inspect"
+      ],
+      "discovery_probes": [],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Reconstruct an inspected function call by GUID after the called signature changes, then inspect its pins.",
+        "required_arguments": [
+          "blueprint",
+          "node"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
         ],
         "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
         "errors": [
@@ -2060,7 +2652,7 @@
       "name": "blueprint.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "Inspect Blueprint identity, components, variables and available state.",
+      "description": "Inspect Blueprint components and compilation. Request properties by name on component_name or, if omitted, the generated class defaults. Read properties.<name>.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2068,6 +2660,24 @@
             "type": "string",
             "minLength": 1,
             "pattern": "^/Game(?:/|$)"
+          },
+          "component_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "properties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
           },
           "conflict_mode": {
             "type": "string",
@@ -2108,6 +2718,14 @@
             "type": "string",
             "minLength": 1
           },
+          "inspected_object": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "properties": {
+            "type": "object"
+          },
           "components": {
             "type": "array",
             "items": {
@@ -2118,6 +2736,11 @@
                   "minLength": 1
                 },
                 "class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "path": {
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^/"
@@ -2152,7 +2775,11 @@
                   "minItems": 0,
                   "maxItems": 2000
                 },
-                "static_mesh": {}
+                "static_mesh": {},
+                "collision_profile_name": {
+                  "type": "string",
+                  "minLength": 1
+                }
               },
               "required": [],
               "additionalProperties": false
@@ -2171,14 +2798,14 @@
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Inspect Blueprint identity, components, variables and available state.",
+        "purpose": "Inspect Blueprint components and compilation. Request properties by name on component_name or, if omitted, the generated class defaults. Read properties.<name>.",
         "required_arguments": [
           "blueprint"
         ],
         "access": "read",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
-        "result": "Blueprint identity, components, variables and compile state exposed by the runtime.",
+        "result": "Blueprint identity, components, compile state and optional named values in properties, with inspected_object identifying the target.",
         "side_effects": "No project mutation.",
         "permissions": [
           "project.read"
@@ -2646,7 +3273,7 @@
       "name": "gameplay.verify_startup",
       "mutates": true,
       "mutating": true,
-      "description": "Run a temporary single-player Play session. Assert the actual GameMode and Pawn classes, then optionally run up to eight ordered steps: move the Pawn, inject an Enhanced Input action, or check displacement, overlap or properties. Submit by itself, with Play stopped.",
+      "description": "Run standalone Play with 32 ordered steps and 90 seconds of waits/holds/assertions total. Use input_action duration and concurrent for held Enhanced Input. Capture transforms before asserting signed deltas in cm/degrees. Stop Play first.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2669,6 +3296,204 @@
             "type": "array",
             "items": {
               "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "assert_mapping_context"
+                    },
+                    "asset": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^/Game(?:/|$)"
+                    },
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "asset",
+                    "active"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "release_pawn"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "repossess_pawn"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "wait"
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "seconds"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "capture_transform"
+                    },
+                    "target": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "game_mode",
+                            "pawn"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "actor_path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^/"
+                            }
+                          },
+                          "required": [
+                            "actor_path"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "assert_transform_delta"
+                    },
+                    "target": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "game_mode",
+                            "pawn"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "tag"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "actor_path": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^/"
+                            }
+                          },
+                          "required": [
+                            "actor_path"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "axis": {
+                      "enum": [
+                        "distance",
+                        "horizontal",
+                        "x",
+                        "y",
+                        "z",
+                        "yaw",
+                        "pitch",
+                        "roll"
+                      ]
+                    },
+                    "operator": {
+                      "enum": [
+                        "gte",
+                        "lte"
+                      ]
+                    },
+                    "value": {
+                      "type": "number"
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target",
+                    "axis",
+                    "operator",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
                 {
                   "type": "object",
                   "properties": {
@@ -2710,6 +3535,41 @@
                       },
                       "minItems": 3,
                       "maxItems": 3
+                    },
+                    "duration": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
+                    },
+                    "concurrent": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "asset": {
+                            "type": "string",
+                            "minLength": 1,
+                            "pattern": "^/(?:Game|Engine)(?:/|$)"
+                          },
+                          "value": {
+                            "type": "array",
+                            "items": {
+                              "type": "number",
+                              "minimum": -1,
+                              "maximum": 1
+                            },
+                            "minItems": 3,
+                            "maxItems": 3
+                          }
+                        },
+                        "required": [
+                          "asset",
+                          "value"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1,
+                      "maxItems": 3
                     }
                   },
                   "required": [
@@ -2735,6 +3595,11 @@
                     "minimum": {
                       "type": "number",
                       "minimum": 0.001
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
                     }
                   },
                   "required": [
@@ -2761,6 +3626,11 @@
                     },
                     "equals": {
                       "type": "boolean"
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
                     }
                   },
                   "required": [
@@ -2844,6 +3714,11 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
                     }
                   },
                   "required": [
@@ -2966,6 +3841,11 @@
                     },
                     "value": {
                       "type": "number"
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0.01,
+                      "maximum": 60
                     }
                   },
                   "required": [
@@ -2980,7 +3860,7 @@
               ]
             },
             "minItems": 1,
-            "maxItems": 8
+            "maxItems": 32
           },
           "conflict_mode": {
             "type": "string",
@@ -3065,14 +3945,14 @@
               "type": "object"
             },
             "minItems": 1,
-            "maxItems": 8
+            "maxItems": 32
           }
         },
         "required": [],
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Run a temporary single-player Play session. Assert the actual GameMode and Pawn classes, then optionally run up to eight ordered steps: move the Pawn, inject an Enhanced Input action, or check displacement, overlap or properties. Submit by itself, with Play stopped.",
+        "purpose": "Run standalone Play with 32 ordered steps and 90 seconds of waits/holds/assertions total. Use input_action duration and concurrent for held Enhanced Input. Capture transforms before asserting signed deltas in cm/degrees. Stop Play first.",
         "required_arguments": [
           "world",
           "game_mode",
@@ -3137,7 +4017,34 @@
       "discovery": [],
       "verification_actions": null,
       "discovery_probes": [],
-      "result_schema": {},
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "graph": {
+            "type": "string",
+            "minLength": 1
+          },
+          "node_count": {
+            "type": "number"
+          },
+          "parent_class": {
+            "type": "string"
+          },
+          "generated_class": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "usage": {
         "purpose": "Discover the graph bridge capabilities for a Blueprint.",
         "required_arguments": [
@@ -3182,7 +4089,8 @@
               "variable_set",
               "dynamic_cast",
               "struct_make",
-              "struct_break"
+              "struct_break",
+              "enhanced_input_action"
             ]
           },
           "conflict_mode": {
@@ -3210,7 +4118,47 @@
       "discovery": [],
       "verification_actions": null,
       "discovery_probes": [],
-      "result_schema": {},
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "node_spec": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "available": {
+                "type": "boolean"
+              },
+              "parameters": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 0,
+                "maxItems": 2000
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "usage": {
         "purpose": "Read the schema for a supported node kind before adding one.",
         "required_arguments": [
@@ -3234,10 +4182,132 @@
       }
     },
     {
+      "name": "graph.search_functions",
+      "mutates": false,
+      "mutating": false,
+      "description": "Find loaded UFunction names and owners before Blueprint creation. Matches any query term. Verify graph pins and compilation separately.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "owner_class": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "graph_search_functions",
+        "action": "graph.search_functions",
+        "arguments": {
+          "query": "Example"
+        }
+      },
+      "workflow": "graphs",
+      "discovery": [],
+      "verification_actions": null,
+      "discovery_probes": [],
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "owner_class": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "function": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^/"
+                },
+                "python_signature": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 100
+          },
+          "total": {
+            "type": "number"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "usage": {
+        "purpose": "Find loaded UFunction names and owners before Blueprint creation. Matches any query term. Verify graph pins and compilation separately.",
+        "required_arguments": [
+          "query"
+        ],
+        "access": "read",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "Graph bridge node/pin/connection metadata or native edit result for the specified Blueprint/graph. Discover exact node and pin identities before edits.",
+        "side_effects": "No project mutation.",
+        "permissions": [
+          "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
       "name": "graph.search_nodes",
       "mutates": false,
       "mutating": false,
-      "description": "Search available Blueprint node definitions; use returned identities instead of guessed function names.",
+      "description": "Search supported generic node kinds by kind/title in an existing Blueprint graph. This does not discover reflected function names or input action bindings.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -3278,9 +4348,72 @@
       "discovery": [],
       "verification_actions": null,
       "discovery_probes": [],
-      "result_schema": {},
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "blueprint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/"
+          },
+          "graph": {
+            "type": "string",
+            "minLength": 1
+          },
+          "query": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "parameters": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0,
+                  "maxItems": 2000
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "total": {
+            "type": "number"
+          },
+          "ambiguous": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "usage": {
-        "purpose": "Search available Blueprint node definitions; use returned identities instead of guessed function names.",
+        "purpose": "Search supported generic node kinds by kind/title in an existing Blueprint graph. This does not discover reflected function names or input action bindings.",
         "required_arguments": [
           "blueprint"
         ],
@@ -3522,7 +4655,7 @@
       "name": "level.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "Read actors with label, transform, primitive, material (slot 0 object path), materials (paths by slot), name, class, path and tags. Filter by tag to find targets for Play assertions.",
+      "description": "Read actors with label, transform, primitive, material (slot 0 object path), materials (paths by slot), name, class, path and tags. Optional collision evidence reports actor_enabled, enabled (Unreal enum name), pawn_response, simple_collision_count, trace_flag and boxes (local center, rotation and full size, only when all simple shapes are boxes); missing fields are unknown. Filter by tag to find targets for Play assertions.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -3706,6 +4839,76 @@
                   },
                   "required": [],
                   "additionalProperties": false
+                },
+                "collision": {
+                  "type": "object",
+                  "properties": {
+                    "actor_enabled": {
+                      "type": "boolean"
+                    },
+                    "enabled": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "pawn_response": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "simple_collision_count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "trace_flag": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "effective_trace_flag": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "boxes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "center": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 3,
+                            "maxItems": 3
+                          },
+                          "rotation": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 3,
+                            "maxItems": 3
+                          },
+                          "size": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 3,
+                            "maxItems": 3
+                          }
+                        },
+                        "required": [
+                          "center",
+                          "rotation",
+                          "size"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 0,
+                      "maxItems": 2000
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
                 }
               },
               "required": [],
@@ -3726,15 +4929,96 @@
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Read actors with label, transform, primitive, material (slot 0 object path), materials (paths by slot), name, class, path and tags. Filter by tag to find targets for Play assertions.",
+        "purpose": "Read actors with label, transform, primitive, material (slot 0 object path), materials (paths by slot), name, class, path and tags. Optional collision evidence reports actor_enabled, enabled (Unreal enum name), pawn_response, simple_collision_count, trace_flag and boxes (local center, rotation and full size, only when all simple shapes are boxes); missing fields are unknown. Filter by tag to find targets for Play assertions.",
         "required_arguments": [],
         "access": "read",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
-        "result": "actors with exact name, label, class, path, location, rotation, scale, material (slot 0) and materials (paths by slot, null for empty); total and truncated.",
+        "result": "actors with exact name, label, class, path, location, rotation, scale, material (slot 0) and materials (paths by slot, null for empty); total and truncated. Optional collision contains actor_enabled, enabled, pawn_response, simple_collision_count, trace_flag and boxes (local center/rotation/full size, only for exclusively box geometry). Enum member names are uppercase. Missing fields mean unknown, not disabled.",
         "side_effects": "No project mutation.",
         "permissions": [
           "project.read"
+        ],
+        "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
+        "errors": [
+          "Contract/argument validation failure",
+          "Unavailable runtime capability or dependency",
+          "Native execution failure; inspect partial changes",
+          "Unknown transport outcome; never replay"
+        ]
+      }
+    },
+    {
+      "name": "level.open",
+      "mutates": true,
+      "mutating": true,
+      "description": "Standalone. Open an existing /Game map, or supply template to create and open a NEW /Game map. Requires clean packages.",
+      "arguments_schema": {
+        "type": "object",
+        "properties": {
+          "level": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/Game(?:/|$)"
+          },
+          "template": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/(?:Game|Engine)(?:/|$)"
+          },
+          "conflict_mode": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "reuse",
+              "update"
+            ]
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "level_open",
+        "action": "level.open",
+        "arguments": {
+          "level": "/Game/Maps/Race",
+          "template": "/Engine/Maps/Templates/Template_Default"
+        }
+      },
+      "workflow": "scene",
+      "discovery": [
+        "project.inspect_state",
+        "asset.search"
+      ],
+      "verification_actions": [
+        "gameplay.inspect_level"
+      ],
+      "discovery_probes": [
+        {
+          "action": "project.inspect_state",
+          "arguments": {}
+        },
+        {
+          "action": "asset.search",
+          "arguments": {}
+        }
+      ],
+      "result_schema": {},
+      "usage": {
+        "purpose": "Standalone. Open an existing /Game map, or supply template to create and open a NEW /Game map. Requires clean packages.",
+        "required_arguments": [
+          "level"
+        ],
+        "access": "write",
+        "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
+        "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
+        "result": "world (active map object path), created (bool). Verify gameplay.inspect_level.world.",
+        "side_effects": "May change project objects; save behavior follows the action contract.",
+        "permissions": [
+          "project.write"
         ],
         "success": "Successful native response plus independent read-back of requested postconditions; execution alone does not prove completion.",
         "errors": [
@@ -4266,7 +5550,7 @@
       "name": "material.create",
       "mutates": true,
       "mutating": true,
-      "description": "Create a simple material with BaseColor, Metallic and Roughness; creation saves it unless save=false.",
+      "description": "Create a material with BaseColor, Metallic, Roughness and optional Emissive Color; saves unless save=false.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -4308,6 +5592,15 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          },
+          "emissive_color": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "Linear RGBA connected to Emissive Color. RGB above 1 enables HDR emission."
           },
           "save": {
             "type": "boolean"
@@ -4351,7 +5644,7 @@
       ],
       "result_schema": {},
       "usage": {
-        "purpose": "Create a simple material with BaseColor, Metallic and Roughness; creation saves it unless save=false.",
+        "purpose": "Create a material with BaseColor, Metallic, Roughness and optional Emissive Color; saves unless save=false.",
         "required_arguments": [
           "folder",
           "name"
@@ -4359,7 +5652,7 @@
         "access": "write",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
-        "result": "Created material asset_path; saves BaseColor, Metallic and Roughness parameters.",
+        "result": "Created material asset_path; saves BaseColor, Metallic, Roughness and optional EmissiveColor.",
         "side_effects": "May change project objects; save behavior follows the action contract.",
         "permissions": [
           "project.write"
@@ -4377,7 +5670,7 @@
       "name": "material.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "Read a material's scalar/vector parameters for value verification.",
+      "description": "Read parameters and emissive_connected. material.create can wire emissive_color to Emissive Color.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -4427,6 +5720,9 @@
           "parent": {},
           "expression_count": {
             "type": "number"
+          },
+          "emissive_connected": {
+            "type": "boolean"
           },
           "scalar_parameters": {
             "type": "array",
@@ -4495,14 +5791,14 @@
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Read a material's scalar/vector parameters for value verification.",
+        "purpose": "Read parameters and emissive_connected. material.create can wire emissive_color to Emissive Color.",
         "required_arguments": [
           "material"
         ],
         "access": "read",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
-        "result": "path, class and named scalar_parameters/vector_parameters/static_switch_parameters with values; parent for instances.",
+        "result": "path, class, named parameters, and emissive_connected when inspecting a base material; parent for instances.",
         "side_effects": "No project mutation.",
         "permissions": [
           "project.read"
@@ -4773,7 +6069,7 @@
       "name": "object.describe",
       "mutates": false,
       "mutating": false,
-      "description": "Discover an object's reflected properties and types before reading or setting them.",
+      "description": "Discover readable fields on objects, classes or script structs. Partial results do not prove absence or write access.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -4786,6 +6082,15 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 2000
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1
           },
           "conflict_mode": {
             "type": "string",
@@ -4843,20 +6148,44 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "total": {
+            "type": "number"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "type_kind": {
+            "const": "struct"
+          },
+          "discovery_available": {
+            "type": "boolean"
+          },
+          "discovery_source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "discovery_complete": {
+            "type": "boolean"
           }
         },
         "required": [],
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Discover an object's reflected properties and types before reading or setting them.",
+        "purpose": "Discover readable fields on objects, classes or script structs. Partial results do not prove absence or write access.",
         "required_arguments": [
           "object"
         ],
         "access": "read",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
-        "result": "Object identity and reflected editor property metadata; use it to select readable/writable properties.",
+        "result": "Object identity, property names, discovery source and completeness. Use the returned object path for object.inspect.",
         "side_effects": "No project mutation.",
         "permissions": [
           "project.read"
@@ -4940,7 +6269,7 @@
       "name": "object.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "Read explicitly selected reflected editor properties.",
+      "description": "Read named values on instances. Class or struct paths read defaults only. For nested arrays request sufficient depth.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -5010,13 +6339,16 @@
           },
           "depth": {
             "type": "number"
+          },
+          "type_kind": {
+            "const": "struct"
           }
         },
         "required": [],
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Read explicitly selected reflected editor properties.",
+        "purpose": "Read named values on instances. Class or struct paths read defaults only. For nested arrays request sufficient depth.",
         "required_arguments": [
           "object",
           "properties"

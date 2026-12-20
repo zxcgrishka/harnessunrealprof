@@ -277,7 +277,14 @@ def install(args):
     for source, destination in mappings:
         if not source.is_file():
             raise ValueError("Distribution file missing: {}".format(source))
-        copy_file(source, destination, args.dry_run, args.force or runtime_only, report)
+        # Native bridge sources must follow this installer version so the
+        # subsequent UE build fingerprints the same implementation. Keep any
+        # project-local edits in the normal timestamped backup made by
+        # copy_file before replacing them.
+        managed_contract = (source.is_relative_to(plugin_root)
+                            or source == SKILL_ROOT / "references/actions-schema.md")
+        copy_file(source, destination, args.dry_run,
+                  args.force or runtime_only or (managed_contract and args.enable_plugins), report)
 
     plugins_to_enable = []
     if args.enable_plugins:

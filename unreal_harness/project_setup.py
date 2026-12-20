@@ -68,12 +68,25 @@ def fingerprint(plugin, engine):
 def native_ready(plugin, engine, expected_key=None):
     try:
         stamp = json.loads((plugin / ".harness-build.json").read_text(encoding="utf-8"))
+        descriptor_path = plugin / "UnrealCodexGraph.uplugin"
+        descriptor = (json.loads(descriptor_path.read_text(encoding="utf-8-sig"))
+                      if descriptor_path.is_file() else {})
         modules = json.loads((plugin / "Binaries/Win64/UnrealEditor.modules").read_text(encoding="utf-8-sig"))
         engine_modules = json.loads((engine / "Binaries/Win64/UnrealEditor.modules").read_text(encoding="utf-8-sig"))
-        dll = modules["Modules"]["UnrealCodexGraph"]
+        binaries = modules["Modules"]
+        declared = descriptor.get("Modules", [])
+        if not declared:
+            declared = stamp.get("modules", [])
+        required = {item["Name"] if isinstance(item, dict) else item for item in declared
+                    if isinstance(item, (dict, str))
+                    and (not isinstance(item, dict) or item.get("Type") in {
+                        "Runtime", "RuntimeNoCommandlet", "Editor", "EditorNoCommandlet"})
+                    and isinstance(item["Name"] if isinstance(item, dict) else item, str)}
+        required.add("UnrealCodexGraph")
         return (stamp.get("fingerprint") == (expected_key or fingerprint(plugin, engine)) and
                 bool(engine_modules.get("BuildId")) and modules.get("BuildId") == engine_modules["BuildId"] and
-                Path(dll).name == dll and (plugin / "Binaries/Win64" / dll).is_file())
+                all(isinstance(binaries.get(name), str) and Path(binaries[name]).name == binaries[name]
+                    and (plugin / "Binaries/Win64" / binaries[name]).is_file() for name in required))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -162,5 +175,11 @@ def install_binaries(package, plugin, key):
         temporary.replace(destination)
     stamp = plugin / ".harness-build.json"
     temporary = stamp.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"fingerprint": key}), encoding="utf-8")
+    try:
+        descriptor = json.loads((package / "UnrealCodexGraph.uplugin").read_text(encoding="utf-8-sig"))
+        declared = [{"Name": item["Name"], "Type": item["Type"]} for item in descriptor.get("Modules", [])
+                    if isinstance(item, dict) and isinstance(item.get("Name"), str)]
+    except (OSError, ValueError, TypeError):
+        declared = []
+    temporary.write_text(json.dumps({"fingerprint": key, "modules": declared}), encoding="utf-8")
     temporary.replace(stamp)

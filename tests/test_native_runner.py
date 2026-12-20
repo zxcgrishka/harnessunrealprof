@@ -7,10 +7,41 @@ from unittest.mock import patch
 
 from scripts.run_ue_benchmark import run_native, classify
 from scripts.run_ue_smoke_test import main as smoke_main
-from unreal_harness.execution import FileExecutionTransport, UnrealExecutionError
+from unreal_harness.execution import FileExecutionTransport, UnrealExecutionError, commandlet_session
 
 
 class NativeRunnerTests(unittest.TestCase):
+    def test_install_recovery_archives_only_safe_unconfirmed_requests(self):
+        with tempfile.TemporaryDirectory() as root:
+            transport = FileExecutionTransport(root)
+            transport.input_path.parent.mkdir(parents=True)
+            transport.result_path.write_text('{"run_id":"older","success":true,"commands":[]}')
+            read = {'run_id': 'read', 'commands': [{'id': 'probe', 'action': 'system.capabilities'}]}
+            for path in (transport.input_path, transport.pending_path):
+                path.write_text(json.dumps(read))
+            with self.assertRaisesRegex(UnrealExecutionError, 'Закройте Unreal'):
+                transport.recover_pending()
+            with commandlet_session(root, recover_read_only=True):
+                self.assertFalse(transport.pending_path.exists())
+            archive = next((Path(root) / 'Saved/HarnessRecovery').glob('*.json'))
+            self.assertEqual(json.loads(archive.read_text()), read)
+            self.assertEqual(json.loads(transport.input_path.read_text())['commands'], [])
+            self.assertEqual(json.loads(transport.result_path.read_text())['run_id'], 'older')
+
+            mutation = {'run_id': 'write', 'commands': [
+                {'id': 'folder', 'action': 'content.create_folder', 'arguments': {'path': '/Game/Test'}}]}
+            for path in (transport.input_path, transport.pending_path):
+                path.write_text(json.dumps(mutation))
+            with self.assertRaisesRegex(UnrealExecutionError, 'нет подтверждённого'):
+                transport.recover_pending(discard_read_only=True)
+            self.assertEqual(json.loads(transport.pending_path.read_text()), mutation)
+            transport.result_path.write_text(json.dumps({'run_id': 'write', 'success': True,
+                                                         'commands': [{'id': 'folder', 'success': True}]}))
+            recovered = transport.recover_pending()
+            self.assertEqual(recovered['status'], 'confirmed')
+            self.assertTrue(Path(recovered['archive']).is_file())
+            self.assertFalse(transport.pending_path.exists())
+
     def test_pending_and_concurrent_tasks_protect_both_native_runners(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
