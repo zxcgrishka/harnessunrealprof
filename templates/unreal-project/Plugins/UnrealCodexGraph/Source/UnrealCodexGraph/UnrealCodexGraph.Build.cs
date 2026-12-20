@@ -22,6 +22,9 @@ public class UnrealCodexGraph : ModuleRules
                 "EnhancedInput",
                 "InputBlueprintNodes",
                 "Json",
+                "JsonUtilities",
+                "UMG",
+                "UMGEditor",
                 "KismetCompiler",
                 "UnrealEd"
             }
