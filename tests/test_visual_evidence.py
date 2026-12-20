@@ -4,10 +4,59 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.visual_evidence import requires_visual_review, visual_evidence
+from unreal_harness.visual_evidence import (requires_visual_review, visual_evidence, visual_review_policy,
+                                           image_sharing_allowed)
+from unreal_harness.model_profile import profile
 
 
 class VisualEvidenceTests(unittest.TestCase):
+    def test_external_automatic_images_need_consent_and_explicit_disable_wins(self):
+        self.assertFalse(image_sharing_allowed('Build a hall', 'https://provider.test/v1'))
+        self.assertTrue(image_sharing_allowed('Check the viewport', 'https://provider.test/v1'))
+        self.assertTrue(image_sharing_allowed('Build a hall', 'https://provider.test/v1', {'image_sharing': True}))
+        self.assertFalse(image_sharing_allowed('Check the viewport', 'https://provider.test/v1', {'image_sharing': False}))
+        self.assertFalse(image_sharing_allowed('Build a hall', 'http://localhost.example/v1'))
+        for endpoint in ('http://localhost:1234/v1', 'http://127.0.0.1:1234/v1', 'http://[::1]:1234/v1'):
+            self.assertTrue(image_sharing_allowed('Build a hall', endpoint))
+
+    def test_visual_profile_settings_validate_and_remain_serializable(self):
+        self.assertIsNone(profile()['image_input'])
+        self.assertIsNone(profile()['image_sharing'])
+        self.assertEqual(profile()['visual_review'], 'auto')
+        for settings in ({'image_input': 'yes'}, {'image_sharing': 1}, {'visual_review': 'yes'}):
+            with self.assertRaises(ValueError):
+                profile(settings)
+        self.assertTrue(profile({'image_input': True})['image_input'])
+
+    def test_automatic_scene_review_respects_availability_and_image_permission(self):
+        commands = [{'action': 'level.create_primitive'}] * 5
+        policy = visual_review_policy('Build an exhibition hall', commands)
+        self.assertTrue(policy['requested'])
+        self.assertFalse(policy['required'])
+        self.assertEqual(policy['status'], 'unavailable')
+        ready = dict(image_available=True, vision_available=True)
+        self.assertEqual(visual_review_policy('Build a hall', commands, **ready)['status'], 'ready')
+        self.assertEqual(visual_review_policy('Build a hall', commands, consent=False, **ready)['status'], 'unavailable')
+        self.assertFalse(visual_review_policy('Build a hall', commands, profile={'visual_review': 'off'}, **ready)['requested'])
+        self.assertTrue(visual_review_policy('Build a hall', commands, profile={'visual_review': 'required'})['required'])
+        self.assertTrue(visual_review_policy('Check the viewport', [], profile={'visual_review': 'off'})['required'])
+
+    def test_scene_milestone_triggers_single_part_review_but_metadata_does_not(self):
+        self.assertTrue(visual_review_policy('Place a statue', [{'action': 'level.spawn_actor'}], milestone=True)['requested'])
+        self.assertFalse(visual_review_policy('Create materials', [{'action': 'material.create'}] * 20, milestone=True)['requested'])
+        self.assertFalse(visual_review_policy('Place a statue', [{'action': 'level.spawn_actor'}])['requested'])
+
+    def test_auto_missing_evidence_is_disclosed_without_pass_or_completion_block(self):
+        policy = {'kind': 'visual_review_policy', 'policy': {
+            'requested': True, 'required': False, 'status': 'unavailable', 'reason': 'No model image support'}}
+        evidence = visual_evidence('Build a hall', [policy])
+        self.assertEqual(evidence['status'], 'unavailable')
+        self.assertFalse(evidence['required'])
+        events = self.events() + [dict(policy, policy=dict(policy['policy'], status='ready'))]
+        evidence = visual_evidence('Build a hall', events)
+        self.assertEqual(evidence['status'], 'passed')
+        self.assertFalse(evidence['required'])
+
     def test_explicit_visual_intent_in_both_languages(self):
         for task in ('Build a bridge and check its appearance in the viewport',
                      'Visually verify the cube', 'Review the screenshot',
