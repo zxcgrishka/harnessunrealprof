@@ -394,6 +394,7 @@ RESULTS = {
     'recipe.execute': 'Per-command recipe outcomes and changed objects; partial/unknown outcomes require inspection.',
 }
 ACTOR_RESULT = obj({'name': STR, 'label': STR, 'class': PATH, 'path': PATH, 'primitive': {'enum': list(PRIMITIVE_ASSETS)},
+                    'editor_hidden': BOOL,
                     'location': VECTOR, 'rotation': VECTOR, 'scale': VECTOR, 'color': COLOR, 'metallic': UNIT, 'roughness': UNIT, 'attach_to': STR, 'hidden': BOOL,
                     'material': ANY, 'materials': arr(ANY), 'tags': arr(STR), 'static_mesh': READ_ASSET, 'bounds': obj({'origin': VECTOR, 'extent': VECTOR}),
                     'collision': obj({'actor_enabled': BOOL, 'enabled': STR, 'pawn_response': STR,

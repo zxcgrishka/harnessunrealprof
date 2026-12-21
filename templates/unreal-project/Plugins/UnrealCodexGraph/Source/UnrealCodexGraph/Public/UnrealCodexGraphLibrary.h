@@ -10,6 +10,9 @@ class UNREALCODEXGRAPH_API UUnrealCodexGraphLibrary : public UBlueprintFunctionL
     GENERATED_BODY()
 
 public:
+    UFUNCTION(BlueprintCallable, Category = "Unreal Codex|Reflection")
+    static FString DescribeProperty(UObject* Target, const FString& PropertyName);
+
     UFUNCTION(BlueprintCallable, Category = "Unreal Codex|Blueprint Graph")
     static FString GetCapabilities();
 

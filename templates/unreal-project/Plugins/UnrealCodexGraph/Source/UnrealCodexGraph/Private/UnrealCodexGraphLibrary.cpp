@@ -28,6 +28,50 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+FString UUnrealCodexGraphLibrary::DescribeProperty(UObject* Target, const FString& PropertyName)
+{
+    TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
+    FProperty* Found = nullptr;
+    FString Query = PropertyName.Replace(TEXT("_"), TEXT("")).ToLower();
+    if (Target)
+    {
+        Found = Target->GetClass()->FindPropertyByName(FName(*PropertyName));
+        if (!Found)
+        {
+            for (TFieldIterator<FProperty> It(Target->GetClass()); It; ++It)
+            {
+                FString Name = It->GetName().Replace(TEXT("_"), TEXT("")).ToLower();
+                if (Name == Query || (CastField<FBoolProperty>(*It) && Name == TEXT("b") + Query))
+                {
+                    if (Found) { Result->SetStringField(TEXT("error"), TEXT("ambiguous_property")); break; }
+                    Found = *It;
+                }
+            }
+        }
+    }
+    if (!Found) Result->SetStringField(TEXT("error"), TEXT("property_not_found"));
+    else if (!Result->HasField(TEXT("error")))
+    {
+        Result->SetStringField(TEXT("name"), Found->GetName());
+        Result->SetBoolField(TEXT("writable"), !Found->HasAnyPropertyFlags(CPF_EditConst));
+        if (FClassProperty* Class = CastField<FClassProperty>(Found))
+        {
+            Result->SetStringField(TEXT("type"), TEXT("class"));
+            Result->SetStringField(TEXT("class"), Class->MetaClass->GetPathName());
+        }
+        else if (FObjectPropertyBase* Object = CastField<FObjectPropertyBase>(Found))
+        {
+            Result->SetStringField(TEXT("type"), TEXT("object"));
+            Result->SetStringField(TEXT("class"), Object->PropertyClass->GetPathName());
+        }
+        else Result->SetStringField(TEXT("type"), TEXT("value"));
+    }
+    FString Output;
+    TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Output);
+    FJsonSerializer::Serialize(Result, Writer);
+    return Output;
+}
+
 namespace UnrealCodexGraph
 {
 template <typename NodeType>

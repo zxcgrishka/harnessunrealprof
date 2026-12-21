@@ -461,6 +461,14 @@ def reflected_property_names(value):
     return reflected_property_discovery(value)[0]
 
 def reflected_property_metadata(value, name):
+    bridge = getattr(unreal, "UnrealCodexGraphLibrary", None)
+    describe = getattr(bridge, "describe_property", None) if bridge is not None else None
+    if describe is not None:
+        raw = describe(value, name)
+        if isinstance(raw, str):
+            metadata = json.loads(raw)
+            require(not metadata.get("error"), "Cannot resolve property: " + name, "property_not_found")
+            return metadata
     getter = getattr(value, "get_editor_property_metadata", None)
     if getter is None:
         return {}
@@ -1673,6 +1681,33 @@ def convert_property_value(property_name, value):
     return value
 
 
+def prepare_property_value(target, name, value):
+    """Resolve reference paths using the property's reflected type."""
+    metadata = reflected_property_metadata(target, name)
+    require(metadata.get("writable") is not False, "Property is not writable: " + name, "property_not_writable")
+    expected = metadata.get("type")
+    if expected in {"object", "class"} and isinstance(value, str) and value.startswith("/"):
+        value = {"$type": expected, "path": value}
+    if not metadata:
+        return convert_property_value(name, value)
+    value = decode_property_value(value)
+    if expected in {"object", "class"} and value is not None:
+        require(not isinstance(value, (str, dict, list, int, float, bool)),
+                "Property requires a typed reference: " + name, "property_type_mismatch")
+        allowed = metadata.get("class")
+        if allowed:
+            allowed_class = unreal.load_class(None, allowed)
+            actual_class = value if expected == "class" else value.get_class()
+            require(actual_class is not None and allowed_class is not None,
+                    "Reference class unavailable: " + name, "reference_type_mismatch")
+            # Use Unreal inheritance, never lexical path prefixes.
+            checker = getattr(getattr(unreal, "MathLibrary", None), "class_is_child_of", None)
+            if checker is not None:
+                require(checker(actual_class, allowed_class), "Reference class is incompatible: " + name,
+                        "reference_type_mismatch")
+    return value
+
+
 def find_component(components, component_name):
     component = components.get(component_name)
     if component is not None:
@@ -1698,7 +1733,7 @@ def set_component_property(components, operation):
     require(component is not None, "Component not found: " + component_name)
     property_name = operation["property"]
     component.set_editor_property(
-        property_name, convert_property_value(property_name, operation["value"])
+        property_name, prepare_property_value(component, property_name, operation["value"])
     )
     return {
         "operation": "set_component_property",
@@ -1761,7 +1796,8 @@ def set_component_transform(components, operation):
     return {"operation": "set_component_transform", "component": component_name}
 
 
-def add_variable(blueprint, operation):
+def validate_variable_operation(blueprint, operation, projected=None):
+    """Resolve and check variable edits without writing to the Blueprint."""
     name = operation.get("name")
     require(isinstance(name, str) and name, "Variable name must be a non-empty string")
     variable_type = operation.get("variable_type", "bool")
@@ -1776,17 +1812,69 @@ def add_variable(blueprint, operation):
     container = operation.get("container", "scalar")
     if container == "array":
         pin_type = lib.get_array_type(pin_type)
-    existing = lib.get_member_variable_type(blueprint, name)
-    if existing is None:
-        require(lib.add_member_variable(blueprint, name, pin_type), "Failed to add Blueprint variable: " + name)
-    else:
+    key = name.casefold()
+    planned = (projected or {}).get(key)
+    existing = planned if planned is not None else lib.get_member_variable_type(blueprint, name) if blueprint is not None else None
+    if existing is not None:
         mode = operation.get("conflict_mode", "fail")
         require(mode in {"reuse", "update"}, "Blueprint variable already exists: " + name)
-        require(name in lib.list_member_variable_names(blueprint, False)
+        require((planned is not None or key in {str(n).casefold() for n in lib.list_member_variable_names(blueprint, False)})
                 and existing.export_text() == pin_type.export_text(),
                 "Variable must be local and match the requested type and container: " + name)
         require(mode == "update" or "instance_editable" not in operation,
-                "Use update to set instance_editable on an existing variable")
+                "Use update to set instance_editable on an existing variable: " + name
+                + "; to preserve its settings use reuse without instance_editable")
+    if projected is not None:
+        projected[key] = pin_type
+    return pin_type, existing, normalized_type, container
+
+
+def validate_blueprint_variable_edits(arguments, projected=None, new_blueprint=False, blueprint=None):
+    variables = [raw for raw in arguments.get("operations", []) if raw.get("operation") == "add_variable"]
+    if not variables:
+        return
+    if blueprint is None:
+        blueprint = unreal.load_asset(asset_package_path(arguments["blueprint"]))
+    require(blueprint is not None or new_blueprint, "Blueprint not found: " + arguments["blueprint"])
+    planned = {} if projected is None else projected
+    for raw in variables:
+        operation = dict(raw)
+        operation.setdefault("conflict_mode", arguments.get("conflict_mode", "fail"))
+        validate_variable_operation(blueprint, operation, planned)
+
+
+def validate_variable_preflight(commands):
+    """Project literal variable edits across a batch before publishing its plan."""
+    projected = {}
+    created = set()
+    sources = {}
+    for command in commands:
+        arguments = command.get("arguments", {})
+        if command.get("condition") or any(_CONTRACT["references"](arguments)):
+            continue
+        if command["action"] in {"blueprint.create", "blueprint.widget.create", "asset.create"}:
+            created.add(asset_package_path(arguments["folder"].rstrip("/") + "/" + arguments["name"]).casefold())
+        if command["action"] == "asset.duplicate":
+            destination = asset_package_path(arguments["destination"]).casefold()
+            source = asset_package_path(arguments["source"])
+            sources[destination] = sources.get(source.casefold(), source)
+            projected[destination] = dict(projected.get(source.casefold(), {}))
+            if source.casefold() in created:
+                created.add(destination)
+        if command["action"] != "blueprint.edit":
+            continue
+        path = asset_package_path(arguments["blueprint"]).casefold()
+        if path in sources:
+            arguments = dict(arguments, blueprint=sources[path])
+        validate_blueprint_variable_edits(arguments, projected.setdefault(path, {}), path in created)
+
+
+def add_variable(blueprint, operation):
+    pin_type, existing, normalized_type, container = validate_variable_operation(blueprint, operation)
+    lib = unreal.BlueprintEditorLibrary
+    name = operation["name"]
+    if existing is None:
+        require(lib.add_member_variable(blueprint, name, pin_type), "Failed to add Blueprint variable: " + name)
     if "instance_editable" in operation:
         lib.set_blueprint_variable_instance_editable(blueprint, name, operation["instance_editable"])
     return {"operation": "add_variable", "name": name, "variable_type": normalized_type,
@@ -1797,9 +1885,8 @@ def set_class_property(blueprint, operation):
     generated_class = blueprint.generated_class()
     require(generated_class is not None, "Blueprint does not have a generated class")
     property_name = operation["property"]
-    unreal.get_default_object(generated_class).set_editor_property(
-        property_name, decode_property_value(operation["value"])
-    )
+    target = unreal.get_default_object(generated_class)
+    target.set_editor_property(property_name, prepare_property_value(target, property_name, operation["value"]))
     return {"operation": "set_class_property", "property": property_name}
 
 
@@ -1807,6 +1894,7 @@ def execute_edit_blueprint(arguments):
     blueprint_path = asset_package_path(arguments["blueprint"])
     blueprint = unreal.load_asset(blueprint_path)
     require(blueprint is not None, "Blueprint not found: " + blueprint_path)
+    validate_blueprint_variable_edits(arguments, blueprint=blueprint)
     subsystem, root_handle, components, component_handles = get_blueprint_components(blueprint)
     operation_results = []
     pending_variables = False
@@ -2180,9 +2268,17 @@ def actor_record(actor):
         "location": vector_values(actor.get_actor_location()),
         "rotation": rotator_values(actor.get_actor_rotation()),
         "scale": vector_values(actor.get_actor_scale3d()),
-        "hidden": bool(actor.is_hidden_ed()),
+        "editor_hidden": bool(actor.is_hidden_ed()),
         "tags": [str(tag) for tag in getattr(actor, "tags", ())],
     }
+    # Editor visibility is independent of the reflected in-game bHidden flag.
+    if hasattr(actor, 'get_editor_property'):
+        try:
+            hidden = actor.get_editor_property('hidden')
+            if isinstance(hidden, bool):
+                result['hidden'] = hidden
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
     if hasattr(actor, 'get_actor_bounds'):
         origin, extent = actor.get_actor_bounds(False)
         result['bounds'] = {'origin': vector_values(origin), 'extent': vector_values(extent)}
@@ -3362,6 +3458,7 @@ def main():
             return
         if document.get("dry_run", False):
             result["dry_run"] = True
+            validate_variable_preflight(commands)
             result["plan"] = [
                 {
                     "id": command["id"],

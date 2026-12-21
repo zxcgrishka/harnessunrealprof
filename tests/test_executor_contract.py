@@ -268,6 +268,7 @@ class ExecutorContractTests(unittest.TestCase):
             get_actor_rotation=lambda: rotation,
             get_actor_scale3d=lambda: vector,
             is_hidden_ed=lambda: False,
+            get_editor_property=lambda name: {'hidden': True}[name],
             tags=[],
             static_mesh_component=component,
         )
@@ -282,6 +283,8 @@ class ExecutorContractTests(unittest.TestCase):
         ]}, configure)
         self.assertTrue(result["success"], result)
         record = result["commands"][0]["data"]["actors"][0]
+        self.assertTrue(record['hidden'])
+        self.assertFalse(record['editor_hidden'])
         self.assertEqual(record["material"], titanium.get_path_name())
         self.assertEqual(record["materials"], [titanium.get_path_name(), None, steel.get_path_name()])
 
@@ -837,7 +840,11 @@ class ExecutorContractTests(unittest.TestCase):
                 for index, (action, arguments) in enumerate(actions.items())
             ],
         }
-        result = self.run_document(document)
+        def configure(fake):
+            fake.load_asset = lambda path: None
+            fake.BlueprintEditorLibrary = types.SimpleNamespace(
+                get_basic_type_by_name=lambda name: types.SimpleNamespace(export_text=lambda: name))
+        result = self.run_document(document, configure)
         self.assertTrue(result["success"])
         self.assertEqual(len(result["plan"]), 39)
         self.assertEqual({item["action"] for item in result["plan"]}, set(actions))

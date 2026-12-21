@@ -24,14 +24,17 @@ class BlueprintArrayTests(unittest.TestCase):
         engine.BlueprintEditorLibrary.get_member_variable_type.return_value = None
         engine.BlueprintEditorLibrary.add_member_variable.side_effect = lambda *a: calls.append('declare') or True
         engine.get_default_object.return_value.set_editor_property.side_effect = lambda *a: calls.append(a)
-        edit = functions({'add_variable', 'execute_edit_blueprint', 'set_class_property', 'decode_property_value'},
-                         unreal=engine, require=self.assertTrue, _CONTRACT=vars(contract),
+        edit = functions({'add_variable', 'validate_variable_operation', 'validate_blueprint_variable_edits',
+                          'execute_edit_blueprint', 'set_class_property', 'decode_property_value',
+                          'prepare_property_value', 'reflected_property_metadata', 'convert_property_value'},
+                         unreal=engine, require=lambda ok, msg, *args: self.assertTrue(ok, msg), _CONTRACT=vars(contract),
                          asset_package_path=str, mark_changed=Mock(), get_blueprint_components=lambda b: (None,) * 4,
                          compile_blueprint_checked=lambda b: (calls.append('compile'), None))['execute_edit_blueprint']
         edit(args)
         self.assertEqual(calls, ['declare', 'compile', ('Samples', self.default['value']), 'compile'])
         lib = engine.BlueprintEditorLibrary
-        lib.get_array_type.assert_called_once_with(lib.get_struct_type.return_value)
+        self.assertEqual(lib.get_array_type.call_count, 2)
+        lib.get_array_type.assert_called_with(lib.get_struct_type.return_value)
         lib.set_blueprint_variable_instance_editable.assert_called_once_with(engine.load_asset.return_value, 'Samples', True)
 
     def test_type_conflict_never_changes_existing_variable(self):
@@ -39,10 +42,10 @@ class BlueprintArrayTests(unittest.TestCase):
         lib.list_member_variable_names.return_value = ['Samples']
         lib.get_member_variable_type.return_value.export_text.return_value = 'scalar'
         lib.get_array_type.return_value.export_text.return_value = 'array'
-        add = functions({'add_variable'}, unreal=SimpleNamespace(BlueprintEditorLibrary=lib, Vector=Mock()),
+        add = functions({'add_variable', 'validate_variable_operation'}, unreal=SimpleNamespace(BlueprintEditorLibrary=lib, Vector=Mock()),
                         require=self.assertTrue, _CONTRACT=vars(contract))['add_variable']
         with self.assertRaisesRegex(AssertionError, 'match'):
-            add(None, dict(self.variable, conflict_mode='update'))
+            add(object(), dict(self.variable, conflict_mode='update'))
         lib.add_member_variable.assert_not_called()
         lib.set_blueprint_variable_instance_editable.assert_not_called()
 
