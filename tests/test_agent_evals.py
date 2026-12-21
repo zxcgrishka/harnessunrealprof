@@ -13,6 +13,42 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class AgentEvaluationTests(unittest.TestCase):
+    def test_goal_plan_preserves_evidence_across_workers(self):
+        def execute(agent, task, **kwargs):
+            for stage in ('first', 'second'):
+                for kind in ('model_request', 'model_response', 'recovery_decision'):
+                    agent.progress_callback(dict(kind=kind, task_id=stage))
+                agent.progress_callback(dict(kind='hook_result', task_id=stage, success=True))
+                agent.progress_callback(dict(kind='context_snapshot', task_id=stage, compacted=True))
+                agent.progress_callback(dict(kind='unreal_request', task_id=stage,
+                                             document=dict(run_id=stage, commands=[dict(action='level.inspect')])))
+                agent.progress_callback(dict(kind='unreal_response', task_id=stage, request_id=stage,
+                                             result=dict(run_id=stage, audit_path='native', commands=[dict(success=True)])))
+            return dict(success=True)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / 'report.json'
+            planner = SimpleNamespace(model='fixture', profile={}, server_capabilities={})
+            with patch('scripts.run_agent_evals.inspect_project', return_value=(root, [])), \
+                    patch('scripts.run_agent_evals.OpenAICompatiblePlanner', return_value=planner), \
+                    patch('scripts.run_agent_evals.TaskAgent') as agent, \
+                    patch('scripts.run_agent_evals.EvalTransport') as transport, \
+                    patch('scripts.run_agent_evals.score', return_value=dict(success=True)), \
+                    patch('unreal_harness.prompt_plan.run_prompt', side_effect=execute):
+                transport.return_value.pending_path.exists.return_value = False
+                transport.return_value.submit.return_value = dict(success=True)
+                self.assertEqual(main(['--suite', str(ROOT / 'evals/reliability-tasks.json'), '--case', 'find_actor',
+                                       '--project', str(root / 'Test.uproject'), '--goal-plan', '--output', str(output)]), 0)
+                agent.return_value.run.assert_not_called()
+            case = json.loads(output.read_text(encoding='utf-8'))['cases'][0]
+            self.assertEqual(case['stage_ids'], ['first', 'second'])
+            self.assertEqual(case['metrics']['model_requests'], 2)
+            self.assertEqual(case['metrics']['recovery_attempts'], 2)
+            self.assertEqual(case['hook_failures'], 0)
+            self.assertEqual(case['context_compactions'], 2)
+            self.assertEqual(len(case['release_evidence']['native_confirmations']), 2)
+
     def test_pending_reopen_is_not_counted_as_success_or_fail_fast(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

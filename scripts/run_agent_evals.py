@@ -141,6 +141,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", type=Path, default=ROOT / "evals/agent-tasks.json")
     parser.add_argument("--validate-only", action="store_true")
+    parser.add_argument('--goal-plan', action='store_true', help='Exercise planning, stage workers and final acceptance')
     parser.add_argument("--case", action="append", help="Run selected case IDs in the order given; repeat to select more")
     parser.add_argument("--fail-fast", action="store_true", help="Stop after recording the first failing case")
     project_options = parser.add_mutually_exclusive_group()
@@ -233,6 +234,16 @@ def run_cases(args, suite):
             case = render(raw_case, namespace)
             started = time.monotonic()
             result = None
+            trace = []
+            planned = args.goal_plan
+            if planned:
+                def capture(event):
+                    # Preserve native receipts but never retain model payloads across stages.
+                    keys = ('kind', 'task_id', 'will_retry', 'success', 'compacted')
+                    if event.get('kind') in {'unreal_request', 'unreal_response'}:
+                        keys += ('document', 'result', 'request_id')
+                    trace.append({key: event[key] for key in keys if key in event})
+                agent.progress_callback = capture
             try:
                 with transport.session():
                     transport.deny_mutations = False
@@ -247,7 +258,13 @@ def run_cases(args, suite):
                             raise RuntimeError("Evaluation setup failed; see " + str(setup.get("audit_path")))
                     transport.fault_armed = bool(case.get('inject_known_failure'))
                     transport.deny_mutations = case.get('expected') == 'unsupported'
-                    result = agent.run(case["task"], read_only=case.get("read_only", False))
+                    from unreal_harness.model_routing import Ledger
+                    planner.ledger = Ledger()
+                    if planned:
+                        from unreal_harness.prompt_plan import run_prompt
+                        result = run_prompt(agent, case['task'], read_only=case.get('read_only', False))
+                    else:
+                        result = agent.run(case["task"], read_only=case.get("read_only", False))
                     responses = []
                     if case.get("expected", "success") == "success":
                         responses = [transport.submit({"commands": [criterion["command"]]}) for criterion in case["criteria"]]
@@ -267,7 +284,24 @@ def run_cases(args, suite):
                           "metrics": {**case_metrics(result, agent.events if result is not None else []), "stop_reason": str(exc)},
                           "reopen_required": bool(case.get("reopen")), "reopen": {"status": "not_run"},
                           "elapsed_seconds": time.monotonic() - started}
-            events = agent.events if result is not None else []
+            events = trace if planned else (agent.events if result is not None else [])
+            if planned:
+                record['metrics'].update(case_metrics(result, events))
+                if record.get('error'):
+                    record['metrics']['stop_reason'] = record['error']
+                record['metrics']['model_requests'] = sum(e.get('kind') == 'model_request' for e in events)
+                record['metrics']['format_fallbacks'] = sum(e.get('kind') == 'model_format_retry' for e in events)
+                record['metrics']['model_failovers'] = sum(e.get('kind') == 'model_failover' for e in events)
+                record['metrics']['recovery_attempts'] = sum(e.get('kind') == 'recovery_decision' for e in events)
+                record['stage_ids'] = list(dict.fromkeys(e['task_id'] for e in events if e.get('task_id')))
+            if events:
+                kinds = {e.get('kind') for e in events}
+                record['behavior_evidence'] = {
+                    'intervention': bool(kinds & {'clarification_requested', 'approval_required', 'operator_pause'})
+                                    or (result or {}).get('phase') in {'approval_required', 'approval_denied', 'clarification'},
+                    'loop_detected': bool(kinds & {'recovery_duplicate', 'inspection_repeated'})
+                                     or (result or {}).get('phase') == 'stagnation',
+                    'recovery_attempted': bool(record['metrics']['recovery_attempts']) or transport.fault_injected}
             requests = {e['document']['run_id']: e['document'] for e in events
                         if e.get('kind') == 'unreal_request' and e.get('document', {}).get('run_id')}
             confirmations = []
@@ -301,7 +335,7 @@ def run_cases(args, suite):
                 record["reopen"] = {"status": "not_run", "reason": "Live checks failed"}
             records.append(record)
             summary = {"run_id": run_id, "model": planner.model, "harness_guide_version": GUIDE_VERSION,
-                       "features": {"compaction": not args.no_compaction, "project_skills": not args.no_skills,
+                       "features": {"compaction": not args.no_compaction, "project_skills": not args.no_skills, "goal_plan": planned,
                                     "hooks": [h["name"] for h in hooks.entries] if hooks else []},
                        "project": str(project),
                        'mode': 'B+C: real inference AND real Unreal execution; injected faults are labeled',
