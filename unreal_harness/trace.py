@@ -58,6 +58,7 @@ def persist(agent):
                                         "task_id": agent.run_id, "task": agent.original_input, "criteria": agent.criteria,
                                         "prompt_stage": agent.task,
                                         'criteria_source': agent.criteria_source,
+                                        'verification_gaps': agent.verification_gaps,
                                         "probe_overrides": agent.probe_overrides,
                                         "history": agent.history, "events": agent.events, "report": agent.report,
                                         "control": derive_state(agent.task, agent.events, agent.criteria)}

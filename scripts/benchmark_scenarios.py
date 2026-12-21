@@ -152,7 +152,7 @@ def measure(case, task, intent, fast):
             answer = {'outcome': 'editor_result', 'actions': sorted({c['action'] for c in reads + mutations} & listed)}
         elif 'Classify the COMPLETE' in instruction:
             answer = intent
-        elif 'Define executable acceptance' in instruction:
+        elif json.loads(payload['messages'][1]['content']).get('stage') == 'criteria':
             answer = {'status': 'ready', 'goal': task, 'criteria': criteria}
         elif 'Recover a failed Unreal' in instruction:
             answer = {'strategy': 'inspect', 'reason': 'Inspect state after known failure', 'commands': reads}

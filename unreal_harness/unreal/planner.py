@@ -1227,6 +1227,11 @@ class OpenAICompatiblePlanner(OpenAITransport):
             inspections = []
             inspection_contracts = []
         instruction += prompt("preparation", "ready")
+        if context.get('verification_obstacle'):
+            instruction += prompt('preparation', 'verification-obstacle')
+        if any(m['name'] == 'blueprint.inspect' and 'components[].hierarchy_known' in m['result_fields']
+               for m in probe_catalog):
+            instruction += prompt('preparation', 'hierarchy')
         if inspections:
             if 'level.raycast' in inspections:
                 instruction += (prompt("preparation", "terrain"))
@@ -1303,6 +1308,8 @@ class OpenAICompatiblePlanner(OpenAITransport):
                     raise ProviderError("A whole response existing is not evidence of completing a mutation. Check concrete fields with equals/contains/gte; exists does not compare value.")
         instruction += (prompt("preparation", "stage-readiness"))
         preparation = self._structured(instruction, {"task": task, "catalog": probe_catalog, "available_mutations": available_mutations,
+                                      **({'verification_obstacle': context['verification_obstacle']}
+                                         if context.get('verification_obstacle') else {}),
                                       "session_state": context.get("session_state"),
                                       **runtime_interfaces(context, selected=scope['actions'] if scoped else set()),
                                       **({"required_actor_fields": target} if target else {}),
@@ -1314,7 +1321,8 @@ class OpenAICompatiblePlanner(OpenAITransport):
                                       "memory": context.get("memory"), "requested_evidence": context.get("requested_evidence"), "recovery": context.get("recovery"),
                                       "stage": "playable_criteria" if playable else "criteria"}, schema, validate)
         if preparation.get('status') == 'unsupported' and len(probes) < len(full_probes):
-            return self.prepare_task(task, dict(context, expand_verification_catalog=True))
+            return self.prepare_task(task, dict(context, expand_verification_catalog=True,
+                                                verification_obstacle=preparation.get('reason', '')[:600]))
         return preparation
 
     def next_step(self, task, context):
@@ -1547,6 +1555,8 @@ class OpenAICompatiblePlanner(OpenAITransport):
             prompt("step", "system")
         )
         instruction += prompt("step", "historical-memory")
+        if context.get('verification_gaps'):
+            instruction += prompt('step', 'verification-gaps')
         if context.get("team_enabled") and context.get("phase") == "action":
             instruction += (prompt("step", "team"))
         if behavior:
@@ -1642,6 +1652,8 @@ class OpenAICompatiblePlanner(OpenAITransport):
                                 **({'decision_feedback': context['decision_feedback']} if context.get('decision_feedback') else {}),
                                 "recovery": context.get("recovery"), "probe_overrides": context.get("probe_overrides", {}),
                                 'confirmed_changes': context.get('confirmed_changes', []),
+                                **({'verification_gaps': context['verification_gaps']}
+                                   if context.get('verification_gaps') else {}),
                                 **({'pending_proposal': context['pending_proposal']} if context.get('pending_proposal') else {}),
                                 'archive_references': context.get('archive_references', []),
                                 'active_plan': context.get('active_plan'), 'session_lineage': context.get('session_lineage'),
@@ -1766,6 +1778,7 @@ class OpenAICompatiblePlanner(OpenAITransport):
                                 'session_state': context.get('session_state'),
                                 'transition': context.get('transition'),
                                 "criteria": context.get("criteria", []), "probe_overrides": context.get("probe_overrides", {}),
+                                "verification_gaps": context.get("verification_gaps", []),
                                 "observations": context.get("history", []), "catalog": [] if stalled else compact_catalog(probes),
                                 "completed_changes": context.get("completed_changes", []),
                                 "remaining_recoveries": context.get("remaining_recoveries")}, {"oneOf": variants}, validate)

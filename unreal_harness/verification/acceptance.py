@@ -9,7 +9,11 @@ CRITERION_SCHEMA = obj({"id": STR, "description": STR, "command": {"type": "obje
                         "path": {"type": "string", "pattern": CRITERION_PATH_PATTERN, "maxLength": 200}, "operator": {"enum": ["equals", "contains", "exists", "present", "gte", "lte"]},
                         "value": ANY,
                         "compare_to": obj({"criterion_id": STR, "path": {"type": "string", "pattern": CRITERION_PATH_PATTERN, "maxLength": 200}}, ["criterion_id", "path"])}, ["id", "description", "command", "path", "operator"])
+GAP_TEXT = {"type": "string", "minLength": 1, "maxLength": 600}
+VERIFICATION_GAPS = arr(obj({"requirement": GAP_TEXT, "reason": GAP_TEXT, "missing_capability": GAP_TEXT},
+                            ["requirement", "reason", "missing_capability"]), 1, 20)
 PREPARATION_SCHEMA = obj({"status": {"enum": ["ready", "unsupported", "inspect", "clarify"]}, "goal": STR,
+                          "verification_gaps": VERIFICATION_GAPS,
                           "reason": {"type": "string"}, "criteria": arr(CRITERION_SCHEMA, 0, 20),
                           "inspection": arr(obj({"id": STR, "action": STR, "arguments": {"type": "object"}},
                                                 ["id", "action", "arguments"]), 1, MAX_COMMANDS)},
@@ -18,6 +22,11 @@ PREPARATION_SCHEMA = obj({"status": {"enum": ["ready", "unsupported", "inspect",
 
 def validate_preparation(preparation):
     check(preparation, PREPARATION_SCHEMA, "preparation", allow_refs=False)
+    if "verification_gaps" in preparation:
+        if preparation["status"] != "ready" or not preparation["criteria"]:
+            raise ValueError("Verification gaps require ready status and at least one concrete check")
+        if any(not field.strip() for gap in preparation["verification_gaps"] for field in gap.values()):
+            raise ValueError("Identify each unchecked requirement, reason and missing capability")
     if preparation["status"] == "clarify" and (preparation["criteria"] or not preparation.get("reason", "").strip()
                                                 or len(preparation["reason"]) > 500):
         raise ValueError("Clarification requires one short question and empty criteria")

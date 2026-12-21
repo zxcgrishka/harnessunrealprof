@@ -137,6 +137,10 @@ def _needs_reconciliation(agent):
 
 def research(agent, task, read_only, turn):
     turn.research_phase = "reconcile" if agent.resuming else "research"
+    if agent.recheck_only and agent.criteria:
+        # A completed edit with an unobservable aspect needs fresh evidence,
+        # never another authoring turn merely to repeat a successful write.
+        return
     if agent.resuming and agent.criteria:
         turn.context['continuation'] = continuation_summary(agent.history, agent.criteria)
         turn.context['confirmed_changes'] = sorted(agent.changed)
@@ -295,13 +299,15 @@ def prepare(agent, task, read_only, turn):
                 continue
             validate_preparation(preparation)
             from ..planning.goal_execution import strategy
-            if (preparation['status'] == 'ready' and len(preparation['criteria']) > 1
+            if (preparation['status'] == 'ready' and not preparation.get('verification_gaps')
+                    and len(preparation['criteria']) > 1
                     and not getattr(agent.planner, '_fast_recipe', None)
                     and strategy(agent, 'draft', draft=preparation['criteria']) == 'revise'):
                 agent._event(dict(kind='draft_revised', previous=preparation['criteria']))
                 continue
             if (preparation['status'] == 'unsupported' and strategy(
                     agent, 'preparation', preparation.get('reason', ''), available=turn.available) == 'alternative'):
+                preparation_context['verification_obstacle'] = preparation.get('reason', '')[:600]
                 continue
             agent._event({"kind": "task_preparation", "preparation": preparation})
             if preparation["status"] != "inspect":
@@ -343,7 +349,10 @@ def prepare(agent, task, read_only, turn):
         missing = coverage_errors(task, agent.criteria, agent.history)
         if missing:
             raise ValueError('; '.join(missing))
+        agent.verification_gaps = copy.deepcopy(preparation.get('verification_gaps', []))
         agent._persist()
+    if agent.verification_gaps:
+        turn.context['verification_gaps'] = copy.deepcopy(agent.verification_gaps)
     validate_runtime_commands([criterion['command'] for criterion in effective_criteria(agent.criteria, agent.probe_overrides)],
                               agent.runtime_schemas)
 
@@ -378,5 +387,6 @@ def initialize(agent, task, read_only, turn):
     turn.last_batch = None
     turn.implementation_feedback = None
     turn.checkpoints = set()
-    turn.final_proof = False
-    turn.budget_reason = "Execution step budget exhausted"
+    turn.final_proof = agent.recheck_only
+    turn.budget_reason = ("Recheck completed work without replaying edits" if agent.recheck_only
+                          else "Execution step budget exhausted")

@@ -4,7 +4,8 @@ import hashlib
 import json
 
 PINNED = frozenset({'requested_evidence', 'decision_feedback', 'active_plan', 'compaction', 'task', 'criteria', 'critical_state', 'confirmed_changes', 'completed_changes',
-                    'pending_proposal', 'project_conventions', 'capability_resolution', 'stage', 'phase'})
+                    'pending_proposal', 'project_conventions', 'capability_resolution', 'stage', 'phase',
+                    'verification_gaps'})
 PRIORITIES = {'catalog': 90, 'available_mutations': 90, 'inspection_tools': 90,
               'observations': 75, 'history': 75, 'previous_task': 70, 'recovery': 90,
               'context_extensions': 65, 'memory': 45, 'working_summary': 45,

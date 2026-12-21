@@ -37,7 +37,7 @@ def verify_outcome(agent, task, read_only, turn):
             probe["id"] += "_"
         reserved.add(probe["id"])
     probes = [*probes, *disk_checks]
-    if not turn.scene and not turn.bounded_plan and not agent.play_only:
+    if not turn.scene and not turn.bounded_plan and not agent.play_only and not agent.recheck_only:
         agent._finalize_blueprints(task, turn.available, probes, turn.verify)
         turn.mutations = completed_mutations(agent.events)
     agent._lifecycle("before_verification", {"probes": probes})
@@ -113,19 +113,22 @@ def verify_outcome(agent, task, read_only, turn):
     agent._event({'kind': 'verification', 'checks': checks})
     agent._lifecycle("after_verification", {"checks": checks})
     agent._persist()
-    if turn.final_proof and not (turn.scene and not turn.scene.batches and not turn.scene.save):
+    if turn.final_proof and not agent.recheck_only and not (turn.scene and not turn.scene.batches and not turn.scene.save):
         extra = None
         if turn.verify and all(c['success'] for c in checks):
             extra = agent._submit(dict(turn.verify, dry_run=False), 'explicit_verification')
             agent.history.append({'phase': 'explicit_verification', 'result': extra})
         return {"success": False, "phase": "budget", "acceptance": checks, "reserved_explicit": extra,
                 "error": turn.budget_reason + ". Host checks recorded, planner completion still outstanding."}
+    if agent.recheck_only and not all(c['success'] for c in checks):
+        return dict(success=False, phase='verify', acceptance=checks,
+                    error='При повторной проверке обнаружено расхождение с сохранённым результатом.')
     if turn.scene and not all(c['success'] for c in checks):
         return {'success': False, 'phase': 'verify', 'acceptance': checks,
                 'error': 'Spatial verification failed: ' + '; '.join(
                     c.get('description', c['id']) for c in checks if not c['success'])}
     if visual["required"] and visual["status"] != "passed":
-        if (visual["status"] == "failed" and turn.index + 1 < agent.max_steps
+        if (not agent.recheck_only and visual["status"] == "failed" and turn.index + 1 < agent.max_steps
                 and hasattr(agent.planner, "recover_step")):
             turn.bounded_plan = None
             turn.context["visual_correction"] = True
@@ -143,7 +146,7 @@ def verify_outcome(agent, task, read_only, turn):
                     return {"success": False, "phase": "explicit_verification",
                             "error": "Explicit Play verification did not pass", "result": extra,
                             "acceptance": checks}
-                if not hasattr(agent.planner, "recover_step") or turn.index + 1 >= agent.max_steps:
+                if agent.recheck_only or not hasattr(agent.planner, "recover_step") or turn.index + 1 >= agent.max_steps:
                     return {"success": False, "phase": "explicit_verification", "result": extra,
                             "error": "Explicit verification did not pass", "acceptance": checks}
                 turn.bounded_plan = None

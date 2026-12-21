@@ -54,6 +54,10 @@ class Runtime:
             agent._event({'kind': 'host_build', **HOST_BUILD})
             if advance == 'reschedule':
                 stage = prompt_plan.current_item(agent.prompt_plan)
+                previous = stage.get('blockage') or {}
+                if previous.get('verification_gaps') and stage.get('retry_checks'):
+                    agent.verification_gaps = copy.deepcopy(previous['verification_gaps'])
+                    agent.recheck_only = previous.get('phase') == 'partial_verification'
                 agent.criteria = copy.deepcopy(stage.get('retry_checks', []))
                 agent._event(dict(kind='stage_rescheduled', stage_id=stage['stage_id']))
             elif advance:
@@ -87,6 +91,15 @@ class Runtime:
                     agent._event(dict(kind='dependency_changed', evidence=stage['automatic_retry']))
             agent.report = model_loop.run_model_loop(agent, task, read_only=read_only, verify=verify,
                                                      workflow=self.workflow)
+            if agent.report.get('success') and agent.verification_gaps:
+                # The executed checks passed. Do not mark the entire source
+                # requirement verified or release dependent stages.
+                agent.report.update(success=False, phase='partial_verification',
+                                    execution_succeeded=True, verification_complete=False,
+                                    verification_gaps=copy.deepcopy(agent.verification_gaps),
+                                    error='Доступные проверки прошли. Не подтверждено: ' +
+                                          ' | '.join(g['requirement'] + ' — ' + g['reason']
+                                                     for g in agent.verification_gaps))
             if agent.report.get('success') and agent.prompt_plan:
                 try:
                     prompt_plan.verify_stage(agent, agent.report)

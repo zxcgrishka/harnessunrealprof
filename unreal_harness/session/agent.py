@@ -183,6 +183,9 @@ class TaskAgent:
         self.knowledge_scope = None
         self.criteria = []
         self.criteria_source = (_resume or {}).get('criteria_source', (_resume or {}).get('report', {}).get('criteria_source', 'model'))
+        self.verification_gaps = copy.deepcopy((_resume or {}).get('verification_gaps', []))
+        self.recheck_only = bool(self.verification_gaps and
+                                 (_resume or {}).get('report', {}).get('phase') == 'partial_verification')
         self.last_execution = None
         self.run_id = uuid.uuid4().hex
         root = getattr(self.transport, "project_root", None)
@@ -302,6 +305,8 @@ class TaskAgent:
         self.report.update(recovery_attempts=self.recovery_count, recovery_usage=dict(self.recovery_usage),
                            probe_overrides=copy.deepcopy(self.probe_overrides))
         self.report["visual_review"] = visual_evidence(task, self.events)
+        if self.verification_gaps:
+            self.report.update(verification_gaps=copy.deepcopy(self.verification_gaps), verification_complete=False)
         if hasattr(self.planner, 'ledger'):
             self.report['inference'] = self.planner.ledger.report(self.planner.profile.get('model_prices'))
         self.report['control'] = derive_state(task, self.events, self.criteria, self.report.get('phase'))

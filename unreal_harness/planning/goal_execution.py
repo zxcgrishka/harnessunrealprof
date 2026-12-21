@@ -19,6 +19,9 @@ def wake_dependents(plan, item, result):
     for candidate in plan['items']:
         if candidate['status'] != 'blocked' or candidate.get('automatic_retry'):
             continue
+        # A resource change cannot supply a missing inspection capability.
+        if (candidate.get('blockage') or {}).get('phase') == 'partial_verification':
+            continue
         references = targets([p['command']['arguments'] for p in candidate.get('retry_checks', [])])
         affected = sorted(references & changed)
         if not affected:
@@ -157,6 +160,9 @@ def settle(agent):
         goal_memory.remember(plan, item, dict(result, history=agent.history[agent.attempt_start:]))
     blocked = [i for i in plan['items'] if i['status'] == 'blocked']
     if blocked and item['status'] in {'verified', 'blocked'} and not goal_graph.select(plan):
+        gaps = [gap for stage in blocked for gap in stage['blockage'].get('verification_gaps', [])]
+        if gaps:
+            result.update(verification_complete=False, verification_gaps=copy.deepcopy(gaps))
         result.update(success=False, phase='partial', outcome='partial_success' if any(
             i['status'] == 'verified' for i in plan['items']) else 'unconfirmed',
             continuation='retry_blocked', blocked_stages=[i['stage_id'] for i in blocked],

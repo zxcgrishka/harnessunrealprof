@@ -190,7 +190,9 @@ def interactive_result(report):
     if report.get("proposal") or report.get("question") or report.get("phase") == "paused":
         from ..diagnostics.formatting import _human_summary
         return _human_summary(report)
-    if report.get("success"):
+    if report.get("phase") == "partial_verification":
+        title = "Выполнение завершено · проверка частичная"
+    elif report.get("success"):
         title = "Результат проверки" if report.get("read_only") else "Задача выполнена и проверена"
     else:
         title = "Задача остановлена · " + str(report.get("phase", "unknown"))
@@ -204,7 +206,7 @@ def interactive_result(report):
         lines.append(_text(report["error"], 1200))
     for path in report.get("changed_objects", []):
         lines.append("  Изменён объект · " + _text(path, 500))
-    if report.get("partial_changes"):
+    if report.get("partial_changes") and report.get("phase") != "partial_verification":
         lines.append("Часть изменений уже применена. Перед продолжением проверьте указанные объекты.")
     if report.get("read_only"):
         seen = set()

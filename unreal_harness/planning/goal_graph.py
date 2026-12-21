@@ -57,7 +57,7 @@ def select(plan):
                  and set(i['depends_on']) <= verified), None)
 
 
-_LOCAL_PHASES = {'unsupported', 'verify', 'verification', 'agent', 'recovery', 'stagnation'}
+_LOCAL_PHASES = {'unsupported', 'verify', 'verification', 'partial_verification', 'agent', 'recovery', 'stagnation'}
 _LOCAL_CATEGORIES = {'schema_validation', 'recovery_validation', 'business_invariant',
                      'unreal_execution', 'capability', 'verification', 'stagnation'}
 _GLOBAL_MARKERS = {'unknown', 'unknown_execution', 'transport_unknown', 'permissions', 'permission',
@@ -98,12 +98,14 @@ def defer(plan, item, result):
                 and result.get('reconciled') is not True and not _successful_writes(result))):
         return False
     phase = result['phase']
-    category = ('capability' if phase == 'unsupported' else 'verification' if phase in {'verify', 'verification'}
+    category = ('capability' if phase == 'unsupported' else 'verification' if phase in {'verify', 'verification', 'partial_verification'}
                 else 'strategy')
     issue = dict(category=category, phase=phase, task_id=result.get('task_id'),
                  error=str(result.get('error', ''))[:1600],
                  checks=copy.deepcopy(result.get('latest_acceptance', [])),
                  resolved=False)
+    if result.get('verification_gaps'):
+        issue['verification_gaps'] = copy.deepcopy(result['verification_gaps'])
     item.update(status='blocked', blockage=issue)
     return True
 

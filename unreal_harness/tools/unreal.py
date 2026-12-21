@@ -106,6 +106,13 @@ def dispatch(agent, document, phase):
             and document['commands'][0]['action'] == 'level.open'):
         agent._baseline = dict(agent._baseline, world=result['commands'][0]['data']['world'])
     agent.changed.update(result.get("changed_objects", []))
+    if not document.get('dry_run'):
+        for row in result.get('commands', []):
+            if row.get('action') != 'blueprint.edit' or not row.get('success') or row.get('skipped'):
+                continue
+            for gap in (row.get('data') or {}).get('verification_gaps', []):
+                if gap not in agent.verification_gaps:
+                    agent.verification_gaps.append(copy.deepcopy(gap))
     if agent.prompt_plan and result.get('changed_objects') and not document.get('dry_run'):
         from ..planning.goal_execution import invalidate
         invalidate(agent.prompt_plan, result['changed_objects'])
