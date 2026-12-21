@@ -14,15 +14,22 @@ from ..contracts.compatibility import validate_runtime_commands
 from ...planning import work_plan
 
 
-def program_schema():
+def program_schema(*, placement=False):
     layout = spatial_schema()
     layout['properties']['groups']['maxItems'] = 20
+    if placement:
+        return obj({'layout': layout}, ['layout'])
     constraints = constraints_schema()
     constraints.update(minItems=1, maxItems=40)
     return obj({'layout': layout, 'constraints': constraints}, ['layout', 'constraints'])
 
 
 def compile_program(program, limit=200, *, existing=(), evidence=None):
+    if isinstance(program, dict) and program.get('mode') == 'placement':
+        check(program, obj({'mode': {'enum': ['placement']}, 'constraints': {'type': 'array', 'maxItems': 0},
+                            'layout': program_schema(placement=True)['properties']['layout']},
+                           ['mode', 'constraints', 'layout']), 'scene_program', allow_refs=False)
+        return compile_layout(program['layout'], max_objects=limit)
     check(program, program_schema(), 'scene_program', allow_refs=False)
     commands = compile_layout(program['layout'], max_objects=limit)
     if len(commands) < 2:
@@ -152,9 +159,20 @@ def plan_scene(planner, task, context):
     limit = context['object_limit']
     context = dict(context)
     inventory = context.pop('_inventory', context.get('existing', ()))
-    schema = program_schema()
-    def validate(program):
+    placement = context.pop('placement', False)
+    schema = program_schema(placement=placement)
+    def normalize(value):
+        check(value, schema, 'scene_program', allow_refs=False)
+        return dict(value, mode='placement', constraints=[]) if placement else value
+    def validate(value):
+        program = normalize(value)
         commands = compile_program(program, limit, existing=inventory)
+        if placement and 'fixed' not in context.get('revision', {}):
+            occupied = {a.get('label') for a in inventory}
+            conflicts = [c['arguments']['actor_label'] for c in commands
+                         if c['arguments']['actor_label'] in occupied]
+            if conflicts:
+                raise ValueError('Choose unused labels for new parts. Existing labels: ' + ', '.join(conflicts[:8]))
         _require_revision(program, context.get('revision'))
         estimate = _cost(commands, len(program['layout']['groups']), context.get('save_requested', False),
                          len(goal_probes(task)) + len(dimension_probes(task, commands)))
@@ -162,6 +180,11 @@ def plan_scene(planner, task, context):
             estimate -= context['revision']['completed_cost']
         if estimate > context['command_budget']:
             raise ValueError(f'Layout requires at least {estimate} commands, above command_budget')
+    if placement:
+        from ...prompts import prompt
+        result = planner._structured(prompt('placement', 'system'),
+                                     {'stage': 'spatial_plan', 'task': task, **context}, schema, validate)
+        return normalize(result)
     return planner._structured(
         'Design a complete new multi-object spatial layout. Units cm, Z up, rotation [pitch,yaw,roll] degrees. '
         'Return exactly two top-level fields: layout and constraints. Never echo prompt_plan or wrap the result. '
@@ -245,7 +268,7 @@ def review_scene(planner, task, context):
 
 class SceneRun:
     """Derive the pending batches from the saved plan and current native state."""
-    def __init__(self, agent, task, save, catalog):
+    def __init__(self, agent, task, save, catalog, *, placement=False, inventory=None):
         self.batches = []
         self.passed = []
         self.program = agent.scene_program
@@ -254,9 +277,10 @@ class SceneRun:
         batch_size = min(20, profile.get('max_mutations', 12))
         if batch_size < 1:
             raise ValueError('Spatial construction requires permission for writes')
-        before = agent._submit({'commands': [{'id': 'scene_inventory', 'action': 'level.inspect',
-                                               'arguments': {'limit': 5000}}]}, 'research')
-        actors = records(before)
+        if inventory is None:
+            inventory = agent._submit({'commands': [{'id': 'scene_inventory', 'action': 'level.inspect',
+                                                      'arguments': {'limit': 5000}}]}, 'research')
+        actors = records(inventory)
         remaining = max(0, agent.max_commands - agent.command_count)
         completed = completed_mutations(agent.events)
         revision = None
@@ -275,18 +299,30 @@ class SceneRun:
         # A fresh level inspection and final probe per group, plus dry-run
         # and execution for each primitive. Enforce the hard transport cap.
         if self.program is None or revision:
+            placement = self.program.get('mode') == 'placement' if revision else placement
+            # Use prior stage names for ranking only. All positions come from
+            # the current world, and labels are checked against every row.
+            completed_titles = [item['title'] for item in (agent.prompt_plan or {}).get('items', [])
+                                if item.get('status') == 'verified']
+            focus = ' '.join([task, *completed_titles])
             context = {'object_limit': min(200, max(1, (remaining + (revision or {}).get('completed_cost', 0) - 2) // 2)),
                        'command_budget': remaining, 'max_batch': batch_size,
-                       '_inventory': actors, **project_inventory(actors, task)}
+                       '_inventory': actors, **project_inventory(actors, focus, limit=32 if placement else 100)}
             if revision:
                 context['revision'] = revision
             context['save_requested'] = save
+            context['placement'] = placement
             for attempt in range(2):
                 proposed = agent._plan('prepare_spatial_plan', task, context)
                 evidence = []
                 planned = compile_program(proposed, context['object_limit'], existing=actors, evidence=evidence)
                 _require_revision(proposed, revision)
                 require_inspection_support(catalog, proposed['constraints'], evidence)
+                if proposed.get('mode') == 'placement':
+                    if not context['placement']:
+                        raise ValueError('Cannot replace required spatial constraints with placement')
+                    self.program = proposed
+                    break
                 if scene_requirement(task) and not scene_requirement(task)['supports']:
                     from ...verification.goal_checks import span_chain
                     if not span_chain(proposed):
@@ -328,7 +364,7 @@ class SceneRun:
                 self.batches.append((i, missing[start:start + batch_size], start + batch_size >= len(missing)))
         pending = [c for _, batch, _ in self.batches for c in batch]
         probes = (self.criteria + goal_probes(task) + dimension_probes(task, planned, agent.history)
-                  + persistence_probes(task, agent.history, read_only=False))
+                  + (persistence_probes(task, agent.history, read_only=False) if save else []))
         unique = {command_key(p['command']) for p in probes}
         cost = _cost(pending, 0, save, len(unique) + sum(last for _, _, last in self.batches))
         if cost > remaining:

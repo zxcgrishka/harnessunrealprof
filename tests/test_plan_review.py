@@ -61,6 +61,7 @@ class PlanReviewTests(unittest.TestCase):
             {'actor_label': 'Bridge', 'location': [999, 0, 0]},
             {'actor_label': 'UnrelatedActor', 'scale': [10, 10, 10]}]}
         planner.review_viewport_capture.return_value = review
+        planner.profile = {'visual_review': 'required'}
 
         agent = TaskAgent(world, planner)
         result = agent.run('Place a bridge')

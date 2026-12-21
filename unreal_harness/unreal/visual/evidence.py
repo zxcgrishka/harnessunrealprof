@@ -42,10 +42,11 @@ def visual_review_policy(task, commands=(), *, profile=None, image_available=Fal
         raise ValueError('Invalid visual_review mode')
     explicit = requires_visual_review(task)
     count = sum(isinstance(c, dict) and c.get('action') in SCENE_ACTIONS for c in commands)
-    requested = explicit or mode != 'off' and (count >= 5 or (milestone or settings.get('continuous_vision')) and count > 0)
+    requested = explicit or (count > 0 and (mode == 'required' or
+                             mode == 'auto' and bool(settings.get('continuous_vision'))))
     required = explicit or requested and mode == 'required'
     result = {'requested': requested, 'required': bool(required), 'status': 'not_run',
-              'reason': 'No scene milestone or explicit appearance request.'}
+              'reason': 'No visual inspection requested or configured.'}
     if not requested:
         return result
     for ready, reason in ((consent, 'Image sharing is disabled for this session.'),
@@ -75,7 +76,7 @@ def requires_visual_review(task: str) -> bool:
 def visual_evidence(task: str, events: list) -> dict:
     """Summarize only reviews linked to the latest successful native capture.
 
-    Missing evidence never proves a visual match. A recorded negative verdict blocks completion until a later positive review.
+    Mandatory reviews need a positive verdict. Optional feedback remains visible.
     """
     required = requires_visual_review(task)
     result = {'required': required, 'status': 'not_run',
@@ -128,9 +129,6 @@ def visual_evidence(task: str, events: list) -> dict:
             valid_reason = isinstance(reason, str) and bool(reason.strip())
             status = ('passed' if verdict == 'matches' else 'failed' if verdict in {'needs_adjustment', 'incomplete', 'failed'}
                       else 'unavailable') if valid_reason else 'unavailable'
-            # A concrete negative visual result must be reconciled, including
-            # an automatic review. Missing automatic evidence stays optional.
-            required = required or status == 'failed'
             result = {'required': required, 'status': status, 'image_path': path,
                       'reason': reason.strip() if valid_reason else 'Visual review returned no valid verdict and reason.'}
     return result

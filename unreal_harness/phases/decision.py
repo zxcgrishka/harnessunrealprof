@@ -82,7 +82,7 @@ def decide(agent, task, read_only, turn):
         if objective:
             checkpoint = play_checkpoint(effective, objective)
             if checkpoint:
-                probes = (effective + goal_probes(task) + persistence_probes(task, agent.history, read_only=False)
+                probes = (effective + goal_probes(task) + persistence_probes(turn.persistence_task, agent.history, read_only=False)
                           + dimension_probes(task, history=agent.history))
                 reserve = (agent._probe_cost(probes)
                            + len((turn.verify or {}).get('commands', []))
@@ -209,7 +209,7 @@ def decide(agent, task, read_only, turn):
                                    getattr(agent.planner, 'profile', {}).get('max_mutations', 12))
             if not commands and turn.compile_pending:
                 from ..verification.requirements import forbids_save
-                save = requests_save(task, read_only=False) and not forbids_save(
+                save = requests_save(turn.persistence_task, read_only=False) and not forbids_save(
                     agent.prompt_plan['task'] if agent.prompt_plan else task)
                 commands = [dict(id='behavior_compile', action='blueprint.compile',
                                  arguments=dict(blueprint=turn.program['blueprint'], save=save))]

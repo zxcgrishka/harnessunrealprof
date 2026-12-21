@@ -12,6 +12,8 @@ class Next(Enum):
 
 @dataclass
 class LoopState:
+    scene_inventory: Optional[dict] = None
+    persistence_task: str = ''
     # Private to one attempt. On resume all live reads must be reconciled.
     authoring: bool = False
     available: Optional[frozenset] = None

@@ -64,13 +64,13 @@ def execute(agent, task, read_only, turn):
     expanded_commands = expand_document_recipes(document)[0]['commands']
     if signatures or agent.changed:
         probes = effective_criteria(agent.criteria, agent.probe_overrides)
-        disk_probes = persistence_probes(task, agent.history, read_only=read_only)
+        disk_probes = persistence_probes(turn.persistence_task, agent.history, read_only=read_only)
         probes += goal_probes(task) + disk_probes + dimension_probes(task, document['commands'], agent.history)
         verification_reserve = agent._probe_cost(probes) + len((turn.verify or {}).get("commands", []))
         if not turn.scene and not turn.bounded_plan and not agent.play_only:
             verification_reserve += 2 * len(agent._compile_targets(
                 task, turn.available, probes, proposed=expanded_commands))
-        if requests_save(task, read_only=read_only):
+        if requests_save(turn.persistence_task, read_only=read_only):
             verification_reserve += new_blueprint_save_checks(expanded_commands, disk_probes)
             verification_reserve += sum(c['action'] in {'blueprint.create', 'blueprint.widget.create', 'material.create', 'material_instance.create',
                                                        'asset.create', 'asset.duplicate', 'material_instance.set_parameters'}
@@ -96,7 +96,7 @@ def execute(agent, task, read_only, turn):
         # incomplete graph proposal so the next attempt can reconcile it.
         if turn.program is None and agent.changed and turn.phase == 'action' and not turn.scene and agent.criteria:
             current = (effective_criteria(agent.criteria, agent.probe_overrides) +
-                       goal_probes(task) + persistence_probes(task, agent.history, read_only=read_only) +
+                       goal_probes(task) + persistence_probes(turn.persistence_task, agent.history, read_only=read_only) +
                        dimension_probes(task, history=agent.history))
             cost = agent._probe_cost(current)
             if (0 < cost <= remaining and not turn.verify
@@ -163,9 +163,10 @@ def execute(agent, task, read_only, turn):
         if turn.scene:
             turn.scene.confirm(agent)
         agent._review_capture(task, result, document["commands"], milestone=milestone)
-        if turn.scene and visual_evidence(task, agent.events)['status'] == 'failed':
+        visual = visual_evidence(task, agent.events) if turn.scene else None
+        if visual and visual['required'] and visual['status'] == 'failed':
             return {'success': False, 'phase': 'visual_verification',
-                    'error': visual_evidence(task, agent.events)['reason']}
+                    'error': visual['reason']}
         agent._credit_progress(result, turn.scene)
     turn.phase = "action" if result.get("success") else "reconcile"
     turn.final_proof = bool(not turn.program and agent.step_count >= agent.max_steps and turn.phase == "action"

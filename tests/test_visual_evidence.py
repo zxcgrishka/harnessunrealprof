@@ -30,19 +30,21 @@ class VisualEvidenceTests(unittest.TestCase):
 
     def test_automatic_scene_review_respects_availability_and_image_permission(self):
         commands = [{'action': 'level.create_primitive'}] * 5
-        policy = visual_review_policy('Build an exhibition hall', commands)
+        self.assertFalse(visual_review_policy('Build an exhibition hall', commands)['requested'])
+        policy = visual_review_policy('Build an exhibition hall', commands, profile={'continuous_vision': True})
         self.assertTrue(policy['requested'])
         self.assertFalse(policy['required'])
         self.assertEqual(policy['status'], 'unavailable')
         ready = dict(image_available=True, vision_available=True)
-        self.assertEqual(visual_review_policy('Build a hall', commands, **ready)['status'], 'ready')
-        self.assertEqual(visual_review_policy('Build a hall', commands, consent=False, **ready)['status'], 'unavailable')
+        opt_in = dict(ready, profile={'continuous_vision': True})
+        self.assertEqual(visual_review_policy('Build a hall', commands, **opt_in)['status'], 'ready')
+        self.assertEqual(visual_review_policy('Build a hall', commands, consent=False, **opt_in)['status'], 'unavailable')
         self.assertFalse(visual_review_policy('Build a hall', commands, profile={'visual_review': 'off'}, **ready)['requested'])
         self.assertTrue(visual_review_policy('Build a hall', commands, profile={'visual_review': 'required'})['required'])
         self.assertTrue(visual_review_policy('Check the viewport', [], profile={'visual_review': 'off'})['required'])
 
-    def test_scene_milestone_triggers_single_part_review_but_metadata_does_not(self):
-        self.assertTrue(visual_review_policy('Place a statue', [{'action': 'level.spawn_actor'}], milestone=True)['requested'])
+    def test_scene_milestone_requires_opt_in(self):
+        self.assertFalse(visual_review_policy('Place a statue', [{'action': 'level.spawn_actor'}], milestone=True)['requested'])
         self.assertFalse(visual_review_policy('Create materials', [{'action': 'material.create'}] * 20, milestone=True)['requested'])
         self.assertFalse(visual_review_policy('Place a statue', [{'action': 'level.spawn_actor'}])['requested'])
 
@@ -87,9 +89,9 @@ class VisualEvidenceTests(unittest.TestCase):
         self.assertEqual(visual_evidence(task, [])['status'], 'not_run')
         self.assertEqual(visual_evidence(task, self.events()[:1])['status'], 'unavailable')
 
-    def test_negative_incidental_review_blocks_completion(self):
+    def test_negative_incidental_review_is_advisory(self):
         evidence = visual_evidence('Place a bridge', self.events('needs_adjustment'))
-        self.assertTrue(evidence['required'])
+        self.assertFalse(evidence['required'])
         self.assertEqual(evidence['status'], 'failed')
 
     def test_latest_capture_and_mutation_invalidate_old_pass(self):

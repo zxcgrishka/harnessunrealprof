@@ -16,6 +16,10 @@ from ..unreal.scene.program import SceneRun
 
 
 def bootstrap(agent, task, read_only, turn):
+    # Generated stage titles can narrow an explicit persistence obligation,
+    # but must not introduce one. Automatic save is a separate operator policy.
+    original = (agent.prompt_plan or {}).get('task', task)
+    turn.persistence_task = task if requests_save(original, read_only=read_only) else ''
     prior_contract = agent._prior_discovery_contract()
     capabilities = agent._submit({"commands": [{"id": "capabilities", "action": "system.capabilities", "arguments": {}}]}, "capabilities")
     commands = capabilities.get("commands", [])
@@ -114,6 +118,23 @@ def bootstrap(agent, task, read_only, turn):
         turn.context["memory"] = agent.memory.recall(task, task_id=agent.parent_task_id, max_chars=1400, exclude_task_id=agent.run_id)
 
 
+def _layout_stage(agent):
+    return next((item for item in (agent.prompt_plan or {}).get('items', [])
+                 if item.get('spatial') and item.get('task_id') == agent.run_id), None)
+
+
+def _needs_reconciliation(agent):
+    if not agent.resuming:
+        return False
+    if agent.scene_program or agent.changed:
+        return True
+    # An interrupted or unclassified write must go through reconciliation.
+    # A previous attempt containing only authorised reads needs a fresh inventory.
+    return any(e.get('kind') == 'external_request' or
+               (e.get('kind') == 'unreal_request' and e.get('policy', {}).get('mutations') != 0)
+               for e in agent.events)
+
+
 def research(agent, task, read_only, turn):
     turn.research_phase = "reconcile" if agent.resuming else "research"
     if agent.resuming and agent.criteria:
@@ -123,6 +144,20 @@ def research(agent, task, read_only, turn):
             turn.context['compaction'] = agent.compaction
     agent._remaining()
     agent.step_count = 1
+    if (_layout_stage(agent) and not read_only and not turn.verify and not turn.play_requested
+            and not agent.criteria and not _needs_reconciliation(agent)
+            and hasattr(agent.planner, 'prepare_spatial_plan')
+            and {'level.inspect', 'level.create_primitive'} <= turn.available):
+        # A known read has no side effects. Keep the real result in history
+        # and pass this exact same inventory to the compiler.
+        document = agent._normalize({'commands': [{'id': 'scene_inventory', 'action': 'level.inspect',
+                                                   'arguments': {'limit': 5000}}]}, turn.available, True)
+        observed = agent._submit(document, turn.research_phase)
+        agent.history.append(dict(phase=turn.research_phase, document=document, result=observed))
+        agent.last_execution = observed
+        if observed.get('success'):
+            turn.scene_inventory = observed
+            return
     while True:
         research = agent._next_step(task, {**copy.deepcopy(turn.context), "phase": turn.research_phase, "criteria": copy.deepcopy(agent.criteria),
                                                'host_discovery': agent.resuming or not any(isinstance(h.get('result'), dict) and h.get('phase') not in {'tool_help', 'memory', 'recovery'} for h in agent.history),
@@ -170,8 +205,7 @@ def prepare(agent, task, read_only, turn):
     turn.reviewed_retry = False
     turn.scene = None
     scope = getattr(agent.planner, '_resolved_capability_scope', None) or {}
-    planned_layout = any(item.get('spatial') and item.get('task_id') == agent.run_id
-                         for item in (agent.prompt_plan or {}).get('items', []))
+    planned_layout = _layout_stage(agent)
     spatial_request = ((planned_layout or scope.get('task') == task and scope.get('spatial'))
                        and not scope.get('playable') and not turn.play_requested
                        and hasattr(agent.planner, 'prepare_spatial_plan'))
@@ -179,14 +213,18 @@ def prepare(agent, task, read_only, turn):
                               and {'level.create_primitive', 'level.inspect'} <= turn.available):
         if read_only or not {'level.create_primitive', 'level.inspect'} <= turn.available:
             raise ValueError('Saved spatial plan requires permitted scene creation and inspection')
-        save = requests_save(task, read_only=read_only)
+        save = requests_save(turn.persistence_task, read_only=read_only)
         if save and 'project.save' not in turn.available:
             raise ValueError('Cannot persist the scene without project.save')
         current_world = (agent._baseline or {}).get('world') or turn.data.get('editor_world')
         if agent.scene_world and agent.scene_world != current_world:
             raise ValueError('Open the original spatial plan world before resuming: ' + agent.scene_world)
         agent.scene_world = current_world
-        turn.scene = SceneRun(agent, task, save, turn.catalog)
+        from ..verification.goal_checks import scene_requirement
+        placement = bool(planned_layout and not planned_layout.get('relationships')
+                         and not scene_requirement(task) and not scene_requirement(agent.prompt_plan['task']))
+        turn.scene = SceneRun(agent, task, save, turn.catalog, placement=placement,
+                              inventory=turn.scene_inventory)
         if agent.criteria and agent.criteria != turn.scene.criteria:
             raise ValueError('Saved spatial plan conflicts with fixed criteria')
         agent.criteria = validate_criteria(turn.scene.criteria, turn.available)
@@ -195,6 +233,8 @@ def prepare(agent, task, read_only, turn):
     if (not agent.criteria and not agent.resuming and not read_only
             and agent.step_count + 2 <= agent.max_steps and hasattr(agent.planner, 'prepare_bounded_plan')):
         review_context = {**turn.context, 'history': copy.deepcopy(agent.history)}
+        review_context['relationships'] = any(i.get('relationships') and i.get('task_id') == agent.run_id
+                                              for i in (agent.prompt_plan or {}).get('items', []))
         turn.bounded_plan = agent._plan("prepare_bounded_plan", task, review_context)
         if turn.bounded_plan:
             for attempt in range(2):
@@ -219,7 +259,7 @@ def prepare(agent, task, read_only, turn):
                         if preflight.get('success'):
                             inspected = agent._submit(probe_document, 'recovery_inspect')
                             agent.history.append({'phase': 'recovery_inspect', 'document': probe_document, 'result': inspected})
-                review_context = {**turn.context, 'history': copy.deepcopy(agent.history),
+                review_context = {**review_context, 'history': copy.deepcopy(agent.history),
                                   'plan_revision': {'reason': review['reason'], 'rejected_commands': turn.bounded_plan}}
                 revised = agent._plan("prepare_bounded_plan", task, review_context)
                 if not revised or [command_key(c) for c in revised] == [command_key(c) for c in turn.bounded_plan]:

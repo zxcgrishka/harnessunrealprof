@@ -27,7 +27,7 @@ def verify_outcome(agent, task, read_only, turn):
                 return dict(success=False, phase='reconcile', error='Fixed reconciliation inspection failed', result=refresh)
         turn.phase = turn.context['phase'] = 'action'
     probes = effective_criteria(agent.criteria, agent.probe_overrides)
-    disk_checks = persistence_probes(task, agent.history, read_only=read_only)
+    disk_checks = persistence_probes(turn.persistence_task, agent.history, read_only=read_only)
     dimension_checks = dimension_probes(task, history=agent.history)
     disk_count = len(disk_checks)
     disk_checks = [*disk_checks, *goal_probes(task), *dimension_checks]
@@ -47,22 +47,28 @@ def verify_outcome(agent, task, read_only, turn):
         try:
             evidence = []
             actors = readback(agent.scene_program, responses, evidence=evidence)
-            review = agent._plan('review_spatial_plan', task, {
-                'phase': 'as_built', 'constraints_verified': agent.scene_program['constraints'],
-                'verification': evidence, 'save_requested': requests_save(task, read_only=read_only),
-                'actors': [{k: a[k] for k in ('label', 'primitive', 'location', 'rotation',
-                           'scale', 'color', 'material', 'collision', 'hidden') if k in a} for a in actors]})
-            agent._event({'kind': 'spatial_outcome', 'review': review, 'verification': evidence})
-            if review['verdict'] != 'matches':
-                raise ValueError(review['reason'])
-            checks.append({'id': 'host_spatial', 'success': True, 'description': review['reason']})
+            if agent.scene_program.get('mode') == 'placement':
+                description = f'Inspected {len(actors)} placed primitives'
+                agent._event({'kind': 'spatial_outcome', 'source': 'level.inspect',
+                              'count': len(actors), 'verification': evidence})
+            else:
+                review = agent._plan('review_spatial_plan', task, {
+                    'phase': 'as_built', 'constraints_verified': agent.scene_program['constraints'],
+                    'verification': evidence, 'save_requested': requests_save(turn.persistence_task, read_only=read_only),
+                    'actors': [{k: a[k] for k in ('label', 'primitive', 'location', 'rotation',
+                               'scale', 'color', 'material', 'collision', 'hidden') if k in a} for a in actors]})
+                agent._event({'kind': 'spatial_outcome', 'review': review, 'verification': evidence})
+                if review['verdict'] != 'matches':
+                    raise ValueError(review['reason'])
+                description = review['reason']
+            checks.append({'id': 'host_spatial', 'success': True, 'description': description})
         except ValueError as exc:
             checks.append(agent._requirement_failure('spatial', str(exc), reserved))
     for check_result in checks[len(agent.criteria):len(agent.criteria) + disk_count]:
         check_result["host_requirement"] = "persistence"
     checks.extend(verify_goal(task, responses, agent.history, program=agent.scene_program))
     checks.extend(verify_dimensions(task, responses[-len(dimension_checks):] if dimension_checks else [], history=agent.history))
-    for error in persistence_errors(task, agent.history, read_only=read_only):
+    for error in persistence_errors(turn.persistence_task, agent.history, read_only=read_only):
         checks.append(agent._requirement_failure("save", error, reserved))
     visual = visual_evidence(task, agent.events)
     if visual["required"]:
@@ -71,7 +77,7 @@ def verify_outcome(agent, task, read_only, turn):
         else:
             checks.append({"id": agent._requirement_id("visual", reserved), "host_requirement": "visual",
                            "description": visual["reason"], "success": True})
-    if requests_save(task, read_only=read_only) and (agent.changed or disk_count or completed_mutations(agent.events)) and all(c['success'] for c in checks):
+    if requests_save(turn.persistence_task, read_only=read_only) and (agent.changed or disk_count or completed_mutations(agent.events)) and all(c['success'] for c in checks):
         from ..verification.reopen import verify_saved_state
         report = verify_saved_state(getattr(agent.transport, 'project_root', None) or '',
             [p for p in probes if not is_mutating(p['command'])], agent._world_evidence + agent.history, timeout=agent._remaining())

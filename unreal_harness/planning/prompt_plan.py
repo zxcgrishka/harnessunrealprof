@@ -70,6 +70,7 @@ def begin(agent, task, read_only, verify):
                       "covers": stage.get('covers', [r['id'] for r in requirements]),
                       "verification": stage.get('verification', 'inspect'),
                       "spatial": stage.get("spatial") is True and not read_only and stage["access"] == "write",
+                      "relationships": stage.get("relationships") is True,
                       "access": "read" if read_only else stage["access"]})
     agent.prompt_plan = {"task": task, "read_only": read_only, "items": items,
                          "requirements": requirements, "coverage_mode": 'bound' if bound else 'legacy'}

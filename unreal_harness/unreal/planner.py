@@ -815,6 +815,10 @@ class OpenAICompatiblePlanner(OpenAITransport):
                 scene_criteria(task, commands, history=context.get('history', ()), scene_kind=inferred_kind)
             except ValueError as exc:
                 return {'verdict': 'incomplete', 'reason': str(exc)}
+            if primitives == len(commands) and inferred_kind == 'single_or_layout':
+                from ..verification.goal_checks import scene_requirement
+                if not scene_requirement(task) and not context.get('relationships'):
+                    return {'verdict': 'matches', 'reason': 'Native primitive checks compiled for readback'}
         schema = {"type": "object", "properties": {
             "reason": {"type": "string", "minLength": 1, "maxLength": 240},
             "verdict": {"type": "string", "enum": ["matches", "incomplete", "uncertain"]}},
@@ -1044,6 +1048,7 @@ class OpenAICompatiblePlanner(OpenAITransport):
                                          "title": {"type": "string", "minLength": 1, "maxLength": 1200},
                                          "access": {"enum": ["read"] if context["read_only"] else ["read", "write"]},
                                          "spatial": {"type": "boolean"},
+                                         "relationships": {"type": "boolean"},
                                          "depends_on": {"type": "array", "maxItems": 11,
                                                         "items": {"enum": [f"s{i}" for i in range(1, 13)]}},
                                          "covers": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": [r['id'] for r in requirements]}},
@@ -1071,6 +1076,14 @@ class OpenAICompatiblePlanner(OpenAITransport):
         result = self._structured(
             prompt("task_plan", "system"),
             {"stage": "task_plan", "task": task, **context}, schema, validate)
+        # A single write executes the original request verbatim. There is no
+        # decomposition to audit, and the final outcome is still checked.
+        stages = result['tasks']
+        if (len(stages) == 1 and stages[0]['access'] == 'write'
+                and (stages[0].get('spatial') or stages[0]['title'].strip() == task.strip())
+                and stages[0].get('verification') == 'inspect' and requirements
+                and all(r['verification'] == 'inspect' for r in requirements)):
+            return [dict(stages[0], title=task)]
         if requirements:
             coverage_schema = obj({'requirements': arr(obj({
                 'id': {'enum': [r['id'] for r in requirements]},
