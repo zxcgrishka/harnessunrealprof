@@ -49,9 +49,14 @@ def blueprint_criteria(task, commands):
             if kind not in COMPONENT_OPS or operation.get('conflict_mode', 'fail') != 'fail':
                 raise ValueError('Only new components and their transforms are supported by this plan')
             if kind == 'add_component':
-                if component in components or operation.get('attach_to', 'DefaultSceneRoot') != 'DefaultSceneRoot':
-                    raise ValueError('Only unique components under DefaultSceneRoot are supported')
+                if component.casefold() in {'defaultsceneroot', *(key.casefold() for key in components)}:
+                    raise ValueError('Component names must be unique')
+                parent = operation.get('attach_to')
+                if parent and parent != 'DefaultSceneRoot' and parent not in components:
+                    raise ValueError('Create the parent before attaching a child: ' + parent)
                 components[component] = {'name': component + '_GEN_VARIABLE', 'class': operation['component_type']}
+                if parent:
+                    components[component].update(parent=parent, hierarchy_known=True)
             else:
                 if component not in components:
                     raise ValueError('Transform target must have been added in this plan')

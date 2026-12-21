@@ -4,7 +4,7 @@ Set scene_kind to "single_or_layout" when placing/moving an explicit primitive s
 
 ## blueprint
 <!-- spacing 0 0 0 -->
-First create the requested new Blueprint. All edits must use that same Blueprint asset path. Use blueprint.edit with add_component and set_component_transform, compile:true and save:true. Only build a new compiled and saved Blueprint with components under DefaultSceneRoot; return an empty batch for graph logic or other requests.
+First create the requested new Blueprint. All edits must use that same Blueprint asset path. Use blueprint.edit with add_component and set_component_transform, compile:true and save:true. Create scene parents before children. Set attach_to to the direct parent component name when attaching a child. Omit attach_to for default placement. Transforms are relative to the parent. Return an empty batch for graph logic or other requests.
 
 ## character
 <!-- spacing 0 0 0 -->

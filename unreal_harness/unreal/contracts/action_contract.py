@@ -61,6 +61,8 @@ PRIMITIVE_ASSETS = {name.casefold(): '/Engine/BasicShapes/' + name + '.' + name
                     for name in ('Cube', 'Sphere', 'Cylinder', 'Cone', 'Plane')}
 
 OPERATION_SCHEMAS = {
+    "reparent_component": obj({"operation": {"const": "reparent_component"}, "component_name": STR,
+                               "attach_to": STR}, ["operation", "component_name", "attach_to"]),
     "add_component": obj({"operation": {"const": "add_component"}, "component_type": PATH,
                           "component_name": NAME, "attach_to": STR, **CONFLICT},
                          ["operation", "component_type", "component_name"]),
@@ -156,7 +158,7 @@ action("blueprint.inspect", {**BLUEPRINT, "component_name": STR, "properties": a
 action("blueprint.compile", {**BLUEPRINT, "save": BOOL}, ["blueprint"], True)
 action("blueprint.edit", {**BLUEPRINT, "operations": arr({"anyOf": list(OPERATION_SCHEMAS.values())}, 1, 1000),
        "compile": BOOL, "save": BOOL}, ["blueprint", "operations"], True,
-       "Edit components or variables. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
+       "Edit components or variables. add_component.attach_to names a direct scene parent. Use reparent_component with component_name and attach_to for existing components. Inspect the hierarchy first. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
        {"blueprint": "/Game/Blueprints/BP_Example.BP_Example", "operations": [{"operation": "add_variable", "name": "Count", "variable_type": "int"}]})
 WIDGET_FIELDS = {"properties": MAP, "slot": MAP, "is_variable": BOOL}
 WIDGET_OPERATION = {"anyOf": [
@@ -336,7 +338,7 @@ PURPOSES = {
     "blueprint.graph.inspect": "Inspect a Blueprint graph's current nodes, pins and connections.",
     "blueprint.graph.remove_node": "Remove an existing graph node identified by inspection.",
     "blueprint.graph.set_pin_value": "Set an inspected pin's default value using its actual type.",
-    "blueprint.inspect": "Inspect Blueprint components and compilation. Request properties by name on component_name or, if omitted, the generated class defaults. Read properties.<name>.",
+    "blueprint.inspect": "Inspect Blueprint components, hierarchy and compilation. components records include component_name, parent, children, is_root and hierarchy_known. Check parent only with hierarchy_known=true. Request properties by name on component_name or, if omitted, the generated class defaults. Read properties.<name>.",
     "content.create_folder": "Create a Content Browser directory under /Game; inspect whether it already exists.",
     "content.list": "List assets/directories under a Content Browser path and check directory_exists.",
     "graph.describe": "Discover the graph bridge capabilities for a Blueprint.",
@@ -378,7 +380,7 @@ RESULTS = {
     'material_instance.create': 'Created material instance asset_path and parent relationship.',
     'material_instance.set_parameters': 'Names of changed scalar/vector/static switch parameters and material_instance identity; saves the instance unless save=false.',
     'blueprint.create': 'Created Blueprint asset_path and parent class.',
-    'blueprint.inspect': 'Blueprint identity, components, compile state and optional named values in properties, with inspected_object identifying the target.',
+    'blueprint.inspect': 'Blueprint identity, components with direct hierarchy, compile state and optional named values. Match component_name and parent in the same record with hierarchy_known=true. Null parent alone does not establish a root.',
     'blueprint.compile': 'Native compiler diagnostics/status; does not prove requested gameplay works.',
     'blueprint.edit': 'Native results for declared component/variable operations; compile/save follow arguments.',
     'level.inspect': 'actors with exact name, label, class, path, location, rotation, scale, material (slot 0) and materials (paths by slot, null for empty); total and truncated. Optional collision contains actor_enabled, enabled, pawn_response, simple_collision_count, trace_flag and boxes (local center/rotation/full size, only for exclusively box geometry). Enum member names are uppercase. Missing fields mean unknown, not disabled.',
@@ -463,6 +465,8 @@ RESULT_SCHEMAS = {
     'blueprint.inspect': obj({'path': PATH, 'parent_class': ANY, 'generated_class': ANY, 'compile_status': STR,
                               'inspected_object': PATH, 'properties': MAP,
                               'components': arr(obj({'name': STR, 'class': PATH, 'path': PATH, 'relative_location': VECTOR,
+                                  'component_name': STR, 'parent': {'oneOf': [STR, {'type': 'null'}]},
+                                  'children': arr(STR), 'hierarchy_known': BOOL, 'is_root': BOOL,
                                   'relative_rotation': VECTOR, 'relative_scale': VECTOR, 'materials': arr(ANY),
                                   'static_mesh': ANY, 'collision_profile_name': STR})), 'graphs': arr(ANY)}),
 }
@@ -756,6 +760,17 @@ def validate_arguments(action_name, arguments, allow_refs=True):
             reachable.update(new)
         if any(source not in reachable for source, _ in seen):
             raise ActionValidationError('Unreachable transition source')
+    if action_name == "blueprint.edit" and not any(references(arguments)):
+        parents = {}
+        for operation in arguments["operations"]:
+            if operation.get("attach_to"):
+                name = operation["component_name"].casefold().removesuffix('_gen_variable')
+                parent = operation["attach_to"].casefold().removesuffix('_gen_variable')
+                parents[name] = parent
+                while parent in parents:
+                    if parent == name:
+                        raise ActionValidationError("Cyclic component parent chain", "invalid_attachment")
+                    parent = parents[parent]
     if action_name == "blueprint.edit" and arguments.get("compile") is False:
         pending = False
         for operation in arguments.get("operations", []):

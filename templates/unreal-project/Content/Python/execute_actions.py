@@ -1481,6 +1481,69 @@ def get_blueprint_components(blueprint):
     return subsystem, handles[0], components, component_handles
 
 
+def blueprint_component_hierarchy(blueprint):
+    """Read the editor subobject tree, including inherited component templates.
+
+    Template get_attach_parent() is not authoritative for an SCS Blueprint.
+    Unknown hierarchy remains explicit instead of being reported as a root.
+    """
+    subsystem = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem)
+    library = unreal.SubobjectDataBlueprintFunctionLibrary
+    handles = subsystem.k2_gather_subobject_data_for_blueprint(blueprint)
+    result = {}
+
+    def component_name(data, component):
+        name = str(library.get_variable_name(data))
+        if not name or name == 'None':
+            name = component.get_name()
+        return name.removesuffix('_GEN_VARIABLE')
+
+    for handle in handles:
+        try:
+            data = library.get_data(handle)
+            component = library.get_object_for_blueprint(data, blueprint)
+            if component is None or not library.is_component(data):
+                continue
+            item = dict(component_name=component_name(data, component), parent=None,
+                        children=[], hierarchy_known=False, is_root=False)
+            result[object_path(component)] = item
+            parent_handle = library.get_parent_handle(data)
+            is_root = bool(library.is_root_component(data))
+            if library.is_handle_valid(parent_handle):
+                parent_data = library.get_data(parent_handle)
+                if library.is_component(parent_data):
+                    parent = library.get_object_for_blueprint(parent_data, blueprint)
+                    if parent is None:
+                        continue
+                    item['parent'] = component_name(parent_data, parent)
+                    item['hierarchy_known'] = True
+                else:
+                    # The editor actor node owns root SceneComponents and
+                    # non-spatial ActorComponents directly.
+                    item['hierarchy_known'] = True
+            elif is_root:
+                item['hierarchy_known'] = True
+            item['is_root'] = is_root
+        except Exception:
+            # Older SDKs may omit hierarchy APIs. Preserve inspection of the
+            # remaining fields without claiming an attachment was verified.
+            continue
+    by_name = {}
+    for item in result.values():
+        by_name.setdefault(item['component_name'], []).append(item)
+    for item in result.values():
+        if not item['hierarchy_known'] or item['parent'] is None:
+            continue
+        parents = by_name.get(item['parent'], [])
+        if len(parents) == 1:
+            parents[0]['children'].append(item['component_name'])
+        else:
+            item['hierarchy_known'] = False
+    for item in result.values():
+        item['children'].sort()
+    return result
+
+
 def execute_inspect_blueprint(arguments):
     blueprint_path = validate_game_path(asset_package_path(arguments["blueprint"]))
     blueprint = unreal.load_asset(blueprint_path)
@@ -1500,6 +1563,7 @@ def execute_inspect_blueprint(arguments):
         readback = inspect_property_values(target, arguments)
         requested = {"inspected_object": readback["object"], "properties": readback["properties"]}
     unique_components = []
+    hierarchy = blueprint_component_hierarchy(blueprint)
     seen = set()
     for component in components.values():
         identity = object_path(component)
@@ -1511,6 +1575,9 @@ def execute_inspect_blueprint(arguments):
             "path": identity,
             "class": component.get_class().get_path_name(),
         }
+        item.update(hierarchy.get(identity, dict(
+            component_name=component.get_name().removesuffix('_GEN_VARIABLE'),
+            parent=None, children=[], hierarchy_known=False, is_root=False)))
         if isinstance(component, unreal.SceneComponent):
             item["relative_location"] = vector_values(component.get_editor_property("relative_location"))
             item["relative_rotation"] = rotator_values(component.get_editor_property("relative_rotation"))
@@ -1603,12 +1670,68 @@ def execute_compile_blueprint(arguments):
     }
 
 
+def reparent_component(blueprint, subsystem, root_handle, components, operation):
+    child = find_component(components, operation['component_name'])
+    parent = find_component(components, operation['attach_to'])
+    require(child is not None and parent is not None, 'Unknown child or parent component', 'component_not_found')
+    require(isinstance(child, unreal.SceneComponent) and isinstance(parent, unreal.SceneComponent),
+            'Attachment requires two SceneComponents', 'invalid_attachment')
+    tree = blueprint_component_hierarchy(blueprint)
+    node = tree.get(object_path(child))
+    owner = tree.get(object_path(parent))
+    require(node and owner and node['hierarchy_known'] and not node['is_root'],
+            'Cannot move a root or unidentified component', 'invalid_attachment')
+    visited = {node['component_name']}
+    cursor = owner
+    while True:
+        require(cursor['hierarchy_known'] and cursor['component_name'] not in visited,
+                'Cyclic or unknown component hierarchy', 'invalid_attachment')
+        visited.add(cursor['component_name'])
+        if cursor['parent'] is None:
+            break
+        ancestors = [row for row in tree.values() if row['component_name'] == cursor['parent']]
+        require(len(ancestors) == 1, 'Ambiguous parent chain', 'invalid_attachment')
+        cursor = ancestors[0]
+    changed = node['parent'] != owner['component_name']
+    if changed:
+        source = subsystem.find_handle_for_object(root_handle, child, blueprint)
+        destination = subsystem.find_handle_for_object(root_handle, parent, blueprint)
+        library = unreal.SubobjectDataBlueprintFunctionLibrary
+        require(library.is_handle_valid(source) and library.is_handle_valid(destination),
+                'Missing Blueprint subobject handle', 'invalid_attachment')
+        mark_changed(blueprint)
+        require(subsystem.attach_subobject(destination, source), 'Editor refused attachment', 'invalid_attachment')
+        actual = blueprint_component_hierarchy(blueprint).get(object_path(child), {})
+        require(actual.get('hierarchy_known') and actual.get('parent') == owner['component_name'],
+                'Attachment did not match the requested parent', 'invalid_attachment')
+    return dict(operation='reparent_component', component=node['component_name'],
+                parent=owner['component_name'], previous_parent=node['parent'], changed=changed)
+
+
 def add_component(blueprint, subsystem, root_handle, components, component_handles, operation):
     component_name = validate_name(operation["component_name"])
+    parent_name = operation.get('attach_to')
+    parent_component = None
+    parent_handle = root_handle
+    if parent_name is not None:
+        parent_component = find_component(components, parent_name)
+        require(parent_component is not None, 'Attachment parent not found: ' + parent_name, 'component_not_found')
+        require(isinstance(parent_component, unreal.SceneComponent),
+                'Attachment parent must be a SceneComponent: ' + parent_name, 'invalid_attachment')
+        library = unreal.SubobjectDataBlueprintFunctionLibrary
+        parent_handle = subsystem.find_handle_for_object(root_handle, parent_component, blueprint)
+        require(library.is_handle_valid(parent_handle),
+                'Attachment parent handle unavailable: ' + parent_name, 'invalid_attachment')
     existing = find_component(components, component_name)
     if existing is not None:
         mode = conflict_mode(operation)
         require(mode != "fail", "Component already exists: " + component_name, "conflict")
+        if parent_component is not None:
+            hierarchy = blueprint_component_hierarchy(blueprint)
+            actual = hierarchy.get(object_path(existing), {})
+            expected = hierarchy.get(object_path(parent_component), {}).get('component_name')
+            require(actual.get('hierarchy_known') and expected is not None and actual.get('parent') == expected,
+                    'Existing component has a different or unknown attachment: ' + component_name, 'conflict')
         return {
             "operation": "add_component",
             "component": component_name,
@@ -1616,12 +1739,15 @@ def add_component(blueprint, subsystem, root_handle, components, component_handl
             "reused": True,
         }
     component_class = load_unreal_class(operation["component_type"])
-    parent_handle = component_handles.get(operation.get("attach_to"), root_handle)
+    if parent_component is not None:
+        require(unreal.MathLibrary.class_is_child_of(component_class, unreal.SceneComponent.static_class()),
+                'Only SceneComponents can use attach_to', 'invalid_attachment')
     params = unreal.AddNewSubobjectParams(
         parent_handle=parent_handle,
         new_class=component_class,
         blueprint_context=blueprint,
     )
+    mark_changed(blueprint)
     new_handle, fail_reason = subsystem.add_new_subobject(params)
     require(not str(fail_reason).strip(), "Could not add component: " + str(fail_reason))
     require(
@@ -1712,11 +1838,11 @@ def find_component(components, component_name):
     component = components.get(component_name)
     if component is not None:
         return component
-    normalized = re.sub(r"[^a-z0-9]", "", str(component_name).lower())
+    normalized = ''.join(c for c in str(component_name).casefold() if c.isalnum())
     normalized = normalized.removesuffix("genvariable")
     matches = []
     for candidate_name, candidate in components.items():
-        candidate_normalized = re.sub(r"[^a-z0-9]", "", str(candidate_name).lower())
+        candidate_normalized = ''.join(c for c in str(candidate_name).casefold() if c.isalnum())
         candidate_normalized = candidate_normalized.removesuffix("genvariable")
         if candidate_normalized == normalized and candidate not in matches:
             matches.append(candidate)
@@ -1890,6 +2016,28 @@ def set_class_property(blueprint, operation):
     return {"operation": "set_class_property", "property": property_name}
 
 
+def check_component_attachments(blueprint, attachments):
+    """Reacquire templates after compilation, which can replace component objects."""
+    _, _, components, _ = get_blueprint_components(blueprint)
+    tree = blueprint_component_hierarchy(blueprint)
+    gaps = []
+    for name, parent in attachments.items():
+        child = find_component(components, name)
+        owner = find_component(components, parent)
+        require(child is not None and owner is not None, 'Attachment endpoint disappeared: ' + name,
+                'component_not_found')
+        observed = tree.get(object_path(child), {})
+        expected = tree.get(object_path(owner), {}).get('component_name')
+        if not observed.get('hierarchy_known') or not expected:
+            gaps.append(dict(requirement=name + ' -> ' + parent,
+                             reason='Editor did not expose the component parent after editing',
+                             missing_capability='blueprint.inspect components.parent'))
+        else:
+            require(observed.get('parent') == expected, 'Unexpected component parent: ' + name,
+                    'invalid_attachment')
+    return gaps
+
+
 def execute_edit_blueprint(arguments):
     blueprint_path = asset_package_path(arguments["blueprint"])
     blueprint = unreal.load_asset(blueprint_path)
@@ -1897,17 +2045,21 @@ def execute_edit_blueprint(arguments):
     validate_blueprint_variable_edits(arguments, blueprint=blueprint)
     subsystem, root_handle, components, component_handles = get_blueprint_components(blueprint)
     operation_results = []
+    attachments = {}
     pending_variables = False
-    mark_changed(blueprint)
 
     for operation in arguments.get("operations", []):
         operation = dict(operation)
         operation.setdefault("conflict_mode", arguments.get("conflict_mode", "fail"))
         name = operation.get("operation")
+        if name not in {"add_component", "reparent_component"}:
+            mark_changed(blueprint)
         if name == "add_component":
             result = add_component(
                 blueprint, subsystem, root_handle, components, component_handles, operation
             )
+        elif name == "reparent_component":
+            result = reparent_component(blueprint, subsystem, root_handle, components, operation)
         elif name == "set_component_property":
             result = set_component_property(components, operation)
         elif name == "set_collision_profile":
@@ -1928,12 +2080,15 @@ def execute_edit_blueprint(arguments):
             pending_variables |= result["created"] or "instance_editable" in operation
         else:
             raise RuntimeError("Unsupported Blueprint operation: " + str(name))
+        if operation.get('attach_to'):
+            attachments[result['component']] = operation['attach_to']
         operation_results.append(result)
 
     compile_status = None
     diagnostics = None
     if arguments.get("compile", True):
         compile_status, diagnostics = compile_blueprint_checked(blueprint)
+    gaps = check_component_attachments(blueprint, attachments) if attachments else []
     if arguments.get("save", True):
         require(unreal.EditorAssetLibrary.save_loaded_asset(blueprint, False), "Could not save Blueprint", "save_failed")
     mark_changed(blueprint)
@@ -1941,6 +2096,7 @@ def execute_edit_blueprint(arguments):
         "compile_diagnostics": diagnostics,
         "blueprint": blueprint_path,
         "operations": operation_results,
+        "verification_gaps": gaps,
         "compiled": arguments.get("compile", True),
         "compile_status": compile_status,
         "saved": arguments.get("save", True),

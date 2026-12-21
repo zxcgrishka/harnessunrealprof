@@ -1022,7 +1022,7 @@
       "name": "blueprint.edit",
       "mutates": true,
       "mutating": true,
-      "description": "Edit components or variables. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
+      "description": "Edit components or variables. add_component.attach_to names a direct scene parent. Use reparent_component with component_name and attach_to for existing components. Inspect the hierarchy first. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -1035,6 +1035,28 @@
             "type": "array",
             "items": {
               "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {
+                      "const": "reparent_component"
+                    },
+                    "component_name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "attach_to": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "component_name",
+                    "attach_to"
+                  ],
+                  "additionalProperties": false
+                },
                 {
                   "type": "object",
                   "properties": {
@@ -1347,7 +1369,7 @@
       "discovery_probes": [],
       "result_schema": {},
       "usage": {
-        "purpose": "Edit components or variables. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
+        "purpose": "Edit components or variables. add_component.attach_to names a direct scene parent. Use reparent_component with component_name and attach_to for existing components. Inspect the hierarchy first. Use set_collision_profile for named collision presets instead of writing body_instance. Compile and save default to true.",
         "required_arguments": [
           "blueprint",
           "operations"
@@ -2652,7 +2674,7 @@
       "name": "blueprint.inspect",
       "mutates": false,
       "mutating": false,
-      "description": "Inspect Blueprint components and compilation. Request properties by name on component_name or, if omitted, the generated class defaults. Read properties.<name>.",
+      "description": "Inspect Blueprint components, hierarchy and compilation. components records include component_name, parent, children, is_root and hierarchy_known. Check parent only with hierarchy_known=true. Request properties by name on component_name or, if omitted, the generated class defaults. Read properties.<name>.",
       "arguments_schema": {
         "type": "object",
         "properties": {
@@ -2753,6 +2775,36 @@
                   "minItems": 3,
                   "maxItems": 3
                 },
+                "component_name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "parent": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "children": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0,
+                  "maxItems": 2000
+                },
+                "hierarchy_known": {
+                  "type": "boolean"
+                },
+                "is_root": {
+                  "type": "boolean"
+                },
                 "relative_rotation": {
                   "type": "array",
                   "items": {
@@ -2798,14 +2850,14 @@
         "additionalProperties": false
       },
       "usage": {
-        "purpose": "Inspect Blueprint components and compilation. Request properties by name on component_name or, if omitted, the generated class defaults. Read properties.<name>.",
+        "purpose": "Inspect Blueprint components, hierarchy and compilation. components records include component_name, parent, children, is_root and hierarchy_known. Check parent only with hierarchy_known=true. Request properties by name on component_name or, if omitted, the generated class defaults. Read properties.<name>.",
         "required_arguments": [
           "blueprint"
         ],
         "access": "read",
         "prerequisites": "Use exact native paths; inspect existing targets and reflected schemas before edits. Backend operations require backend.describe.",
         "limits": "Only declared arguments and runtime-available actions; no arbitrary code. References target earlier commands and require depends_on. Backend permission fields must be literal strings.",
-        "result": "Blueprint identity, components, compile state and optional named values in properties, with inspected_object identifying the target.",
+        "result": "Blueprint identity, components with direct hierarchy, compile state and optional named values. Match component_name and parent in the same record with hierarchy_known=true. Null parent alone does not establish a root.",
         "side_effects": "No project mutation.",
         "permissions": [
           "project.read"

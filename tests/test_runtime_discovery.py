@@ -45,7 +45,11 @@ class DiscoveryTests(unittest.TestCase):
                         'reflected_property_available'}, unreal=engine, require=require,
                        object_path=lambda v: v.path, validate_game_path=str, asset_package_path=str,
                        blueprint_status_name=str, serialize_reflected_value=lambda v, *args: v,
-                       get_blueprint_components=lambda bp: (None, None, {'Lamp': component}, None))
+                       get_blueprint_components=lambda bp: (None, None, {'Lamp': component}, None),
+                       get_variable_name=lambda data: 'Lamp',
+                       blueprint_component_hierarchy=lambda bp: {
+                           component.path: {'component_name': 'Lamp', 'parent': None,
+                                            'children': [], 'hierarchy_known': False, 'is_root': False}})
         read = ns['execute_inspect_blueprint']
         base = {'blueprint': '/Game/Test'}
         self.assertNotIn('properties', read(base))

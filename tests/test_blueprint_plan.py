@@ -24,6 +24,18 @@ class BlueprintPlanTests(unittest.TestCase):
         self.assertEqual(checks['compile_status'], 'BS_UP_TO_DATE')
         self.assertTrue(checks['exists_on_disk'])
 
+    def test_attachment_is_checked_in_the_same_record_as_component_identity(self):
+        operations = self.commands[1]['arguments']['operations']
+        operations.append(dict(operation='add_component', component_name='Beacon',
+                               component_type='/Script/Engine.PointLightComponent', attach_to='Body'))
+        expected = blueprint_criteria(self.task, self.commands)[-1]['value']
+        self.assertEqual(expected, dict(name='Beacon_GEN_VARIABLE', hierarchy_known=True, parent='Body',
+                                        **{'class': '/Script/Engine.PointLightComponent'}))
+        for parent in ('Beacon', 'Missing'):
+            operations[-1]['attach_to'] = parent
+            with self.assertRaisesRegex(ValueError, 'parent'):
+                blueprint_criteria(self.task, self.commands)
+
     def test_named_component_must_match_both_class_and_name(self):
         for request in ('Добавь компонент StaticMeshComponent с именем Body',
                         'Add a StaticMeshComponent named Body'):
