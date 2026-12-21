@@ -108,6 +108,16 @@ def tool_help(catalog, query, phase="action"):
     if re.fullmatch(r"[a-z_]+(?:\.[a-z_]+)+", query.strip()) and not any(m["name"].startswith(query.strip() + ".") for m in catalog):
         return {"unavailable": query.strip(), "matches": [], "directory": tool_directory(catalog),
                 "next": "Choose an available action from the directory; do not invent unavailable tools."}
+    # A list of tool identifiers is a contract request, not a bag of words.
+    # Preserve order and distinguish absent capabilities from similar names.
+    identifiers = list(dict.fromkeys(re.split(r'[,;\s]+', query.strip().casefold())))
+    if identifiers and all(re.fullmatch(r'[a-z_]+(?:\.[a-z_]+)+', name) for name in identifiers):
+        by_name = {m['name']: m for m in catalog}
+        return {'requested_actions': identifiers,
+                'matches': [{key: by_name[name][key] for key in ('name', 'description', 'mutates')}
+                            for name in identifiers if name in by_name],
+                'unavailable_actions': [name for name in identifiers if name not in by_name],
+                'next': 'Use the requested contracts in the current catalog. Only listed actions are executable.'}
     terms = re.findall(r"[^\W_]+", query.casefold())
     ranked = sorted(catalog, key=lambda m: (-sum(term in (m["name"] + " " + m["description"]).casefold() for term in terms), m["name"]))
     matches = [m for m in ranked if any(term in (m["name"] + " " + m["description"]).casefold() for term in terms)]

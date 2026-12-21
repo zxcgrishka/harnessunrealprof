@@ -5,7 +5,7 @@ DEFAULTS = {
     'name': 'local', 'temperature': 0.0, 'max_output_tokens': 2048,
     'timeout': 300.0, 'context_budget': 16384, 'server_context': None,
     'advertised_context': None, 'response_reserve': 2048,
-    'max_mutations': 12, 'max_reads': 6, 'catalog_size': 6,
+    'max_mutations': 12, 'max_reads': 6, 'catalog_size': 6, 'catalog_mode': 'auto',
     'max_corrections': 2, 'max_recoveries': 3, 'max_inspection_rounds': 6,
     'response_format': 'auto', 'allow_text': False, 'fast_path': True,
     'debug_raw': False, 'runtime_id': 'unspecified',
@@ -15,8 +15,12 @@ DEFAULTS = {
     'visual_review': 'auto', 'image_input': None, 'image_sharing': None,
     'server_kind': 'openai_compatible',
     'send_temperature': True, 'token_limit_parameter': 'max_tokens',
-    'max_steps': 16, 'max_commands': 80, 'task_timeout': 900.0, 'unreal_timeout': 120.0,
+    'max_steps': 16, 'max_commands': 80, 'max_commands_mode': 'auto',
+    'task_timeout': 900.0, 'unreal_timeout': 120.0,
     'reasoning_parameter': None, 'reasoning_value': None,
+    'worker_models': None, 'fallback_model': None, 'model_prices': None,
+    'request_budget': None, 'token_budget': None,
+    'continuous_vision': False,
 }
 
 
@@ -25,6 +29,26 @@ def profile(values=None):
     if not isinstance(values, dict) or set(values) - set(DEFAULTS):
         raise ValueError('Unknown model profile settings')
     result = dict(DEFAULTS, **values)
+    from .model_routing import validate
+    validate(result)
+    expanded = DEFAULTS.keys() - {
+        'catalog_mode', 'max_commands_mode', 'worker_models', 'fallback_model',
+        'model_prices', 'request_budget', 'token_budget', 'continuous_vision',
+    } <= values.keys()
+    if 'catalog_size' in values and 'catalog_mode' not in values:
+        # Older CLI versions saved the entire expanded profile including the
+        # old default. A sparse profile with an explicit size is a user cap.
+        if not expanded or values['catalog_size'] != DEFAULTS['catalog_size']:
+            result['catalog_mode'] = 'fixed'
+    if result['catalog_mode'] not in ('auto', 'fixed'):
+        raise ValueError('catalog_mode must be auto or fixed')
+    if 'max_commands' in values and 'max_commands_mode' not in values:
+        if not expanded or values['max_commands'] != DEFAULTS['max_commands']:
+            result['max_commands_mode'] = 'fixed'
+    if result['max_commands_mode'] not in ('auto', 'fixed'):
+        raise ValueError('max_commands_mode must be auto or fixed')
+    if result['max_commands_mode'] == 'auto' and result['max_commands'] != DEFAULTS['max_commands']:
+        raise ValueError('max_commands_mode auto requires the default max_commands')
     if type(result['progress_step_cap']) is not int or not 0 <= result['progress_step_cap'] <= 30:
         raise ValueError('progress_step_cap must be between 0 and 30')
     if result['visual_review'] not in {'auto', 'off', 'required'}:
@@ -62,7 +86,7 @@ def profile(values=None):
     for key in ('temperature', 'timeout', 'task_timeout', 'unreal_timeout'):
         if type(result[key]) not in (int, float) or not math.isfinite(result[key]) or result[key] < 0 or (key != 'temperature' and result[key] == 0):
             raise ValueError(key + ' must be finite and positive (temperature may be zero)')
-    for key in ('allow_text', 'fast_path', 'debug_raw', 'probe_schema', 'automatic_discovery', 'send_temperature', 'stream'):
+    for key in ('allow_text', 'fast_path', 'debug_raw', 'probe_schema', 'automatic_discovery', 'send_temperature', 'stream', 'continuous_vision'):
         if type(result[key]) is not bool:
             raise ValueError(key + ' must be boolean')
     if result['response_format'] not in {'auto', 'json_schema', 'json_object', 'text'}:

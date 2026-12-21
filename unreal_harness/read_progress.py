@@ -1,7 +1,7 @@
 """Detect unchanged editor inspection loops without manufacturing native results."""
 import copy
 
-from .action_contract import is_mutating
+from .action_contract import is_mutating, references
 from .control import command_key, signature
 
 
@@ -25,6 +25,10 @@ def repeated_read_evidence(commands, history, *, phase='action'):
     """
     if phase != 'action' or not commands or any(
             not isinstance(c, dict) or c.get('action') not in STABLE_READS for c in commands):
+        return None
+    # Conditional reads and result references belong to an execution document.
+    # Their concrete input is not established by its unevaluated JSON arguments.
+    if any(c.get('condition') or any(references(c.get('arguments', {}))) for c in commands):
         return None
     keys = {command_key(c) for c in commands}
     matches = {}
@@ -82,3 +86,43 @@ def repeated_read_evidence(commands, history, *, phase='action'):
                          'These references are previous observations, not a new Unreal response.'),
             }
     return None
+
+
+def partition_read_commands(commands, history, *, phase='action'):
+    """Keep novel reads while redirecting redundant observations to their evidence.
+
+    Callers must pass the current freshness interval, excluding inherited history
+    until targets have been observed again. Commands are never replaced with
+    synthetic results. The returned feedback supplies the exact recorded bindings.
+    Never suppress a live read. Independent editor-world queries can accompany
+    stable reads, but Play probes, conditions, references and writes stay intact.
+    """
+    if phase != 'action' or not commands or any(
+            not isinstance(c, dict) or c.get('action') not in STABLE_READS | {'gameplay.inspect_level', 'level.inspect'}
+            or c.get('depends_on') or c.get('condition') or any(references(c.get('arguments', {}))) for c in commands):
+        return commands, None
+    novel, repeated, rows = [], [], {}
+    confirmations = []
+    for command in commands:
+        evidence = repeated_read_evidence([command], history, phase=phase)
+        if evidence is None:
+            novel.append(command)
+            continue
+        repeated.append(command['id'])
+        row = evidence['observations'][0]
+        rows.setdefault(command_key(command), row)
+        # Two independently obtained, identical snapshots establish a repeated
+        # observation even when the planner shuffles or mixes read batches.
+        earlier = repeated_read_evidence([command], history[:row['history_index']], phase=phase)
+        confirmations.append(evidence['confirmed_repeat'] or bool(
+            earlier and earlier['observations'][0]['evidence_signature'] == row['evidence_signature']))
+    if not repeated:
+        return commands, None
+    return novel, {
+        'reason': 'Editor reads already succeeded after the last mutation.',
+        'confirmed_repeat': not novel and all(confirmations),
+        'repeated_command_ids': repeated,
+        'observations': list(rows.values()),
+        'next': ('Use the referenced observations for repeated reads. Execute the retained novel commands '
+                 'to obtain missing evidence. References describe previous results, never a new Unreal response.'),
+    }

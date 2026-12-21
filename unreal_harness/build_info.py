@@ -6,8 +6,8 @@ from pathlib import Path
 def _identity():
     root = Path(__file__).resolve().parent
     digest = hashlib.sha256()
-    for path in sorted(root.glob('*.py')):
-        digest.update(path.name.encode('utf-8'))
+    for path in sorted(root.rglob('*.py')):
+        digest.update(path.relative_to(root).as_posix().encode('utf-8'))
         digest.update(path.read_bytes())
     return {'build': digest.hexdigest()[:12], 'package_path': str(root)}
 

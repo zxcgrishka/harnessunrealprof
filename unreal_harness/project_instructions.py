@@ -166,9 +166,16 @@ def validate_authority(document, authority):
 
 def validate_write_baseline(document, baseline, authority=None):
     """Protect pre-existing unsaved work using a host-captured inventory."""
+    conflicts = dirty_targets(document, baseline, authority)
+    if conflicts:
+        raise ValueError('Pre-existing unsaved package requires explicit acknowledgement: ' + conflicts[0])
+
+
+def dirty_targets(document, baseline, authority=None):
+    """Return concrete protected packages using the same resolution as enforcement."""
     writes = [c for c in document.get('commands', []) if is_mutating(c)]
     if not writes or document.get('dry_run'):
-        return
+        return []
     if not isinstance(baseline, dict) or baseline.get('complete') is not True:
         raise ValueError('Writes require a complete project.inspect_state baseline')
     dirty = baseline.get('dirty_packages')
@@ -177,7 +184,8 @@ def validate_write_baseline(document, baseline, authority=None):
     acknowledged = authority_policy(authority)['acknowledged_dirty_packages'] if authority else []
     protected = [p for p in dirty if p.casefold() not in {a.casefold() for a in acknowledged}]
     if not protected:
-        return
+        return []
+    conflicts = []
     for command in writes:
         args = command.get('arguments', {})
         if not isinstance(args, dict) or '$ref' in args:
@@ -225,8 +233,10 @@ def validate_write_baseline(document, baseline, authority=None):
                 if protected:
                     raise ValueError('Unresolved write target with pre-existing unsaved packages')
                 continue
-            if any(_under(path, package) for package in protected):
-                raise ValueError('Pre-existing unsaved package requires explicit acknowledgement: ' + path)
+            for package in protected:
+                if _under(path, package) and package not in conflicts:
+                    conflicts.append(package)
+    return conflicts
 
 def baseline_document(task, authority):
     """Ask for dependency evidence for package paths explicitly in scope."""

@@ -40,7 +40,9 @@ def _reload_if_changed():
     order = ("build_info", "model_profile", "action_contract", "compatibility", "observability", "comparisons", "acceptance", "graph_context", "policy",
              "skills", "hooks", "context", "dimensions",
              "fast_path", "scene_plan", "blueprint_plan", "control", "guidance", "protocol",
-             "recovery", "providers", "decision_review", "read_progress", "task_agent", "cli")
+             "recovery", "catalog_budget", "authoring_tools", "behavior_ir", "project_state", "dependency_plan",
+             "task_evidence", "play_readiness", "session_context", "transitions", "conversation", "prompt_plan",
+             "authoring_session", "read_progress", "decision_review", "providers", "progress_guard", "work_plan", "task_agent", "cli")
     for name in order:
         module = sys.modules.get("unreal_harness." + name)
         if module is not None:
@@ -273,7 +275,9 @@ HELP = """Пишите задачу обычными словами и нажи�
 /new        начать новую задачу без предыдущего контекста
 /tasks      список задач
 /show [ID]  ход, проверки и изменения задачи (без ID — последняя)
+/why [ID]   объяснить результат по журналу выбранной или последней задачи
 /continue ID выбрать контекст для следующего запроса без запуска действий
+/next [ID]  перейти к следующему этапу с обязательной повторной проверкой текущего
 /memory     постоянная память; /memory запрос — поиск наблюдений
 /context [ID]  бюджет и состав последнего запроса модели
 /skills [on|off]  список скиллов проекта или переключение в сеансе
@@ -319,6 +323,12 @@ def show_progress(event):
             label = {"active": "в работе", "planned": "ожидает", "verified": "проверено"}[item["status"]]
             title = " ".join(item["title"].split())[:200]
             print(f"  {number}. {title} · {label}", flush=True)
+        if plan.get('automatic'):
+            from .work_plan import progress_summary
+            summary = progress_summary(plan)
+            if summary['behavior_total']:
+                print(f"  Проверки подготовки · {summary['technical_verified']}/{summary['technical_total']} · "
+                      f"проверки поведения · {summary['behavior_verified']}/{summary['behavior_total']}", flush=True)
         return
     if kind == "skill_selection":
         for skill in event["active"]:
@@ -344,6 +354,27 @@ def show_progress(event):
         print("  Ответ не поместился в контекст модели. Сокращаю наблюдения и повторяю запрос…", flush=True)
     elif kind == "spatial_plan":
         print(f"  Пространственный план · групп {event['groups']} · пакетов команд {event['batches']}", flush=True)
+    elif kind == 'milestone_verification':
+        target = event['objective']
+        title = ' '.join(target['title'].split())[:160]
+        if 'first_step' in target:
+            title += f" · Play {target['first_step']}–{target['last_step']} из {target['scenario_size']}"
+        purpose = {'implement_behavior': 'Реализация поведения', 'prepare_asset': 'Подготовка объекта',
+                   'verify_outcome': 'Итоговая проверка'}.get(target.get('intent'), 'Подзадача')
+        print(f"  {purpose} {target['number']}/{target['total']} · {title}", flush=True)
+    elif kind == 'behavior_proposal':
+        program = event['program']
+        print(f"  Граф {program['blueprint']} · узлов в описании {len(program['nodes'])}", flush=True)
+    elif kind == 'graph_readback':
+        print(f"  Структура графа проверена · {event['blueprint']}", flush=True)
+    elif kind == 'behavior_rejected':
+        print(f"  Требуется уточнение графа · {event['error']}", flush=True)
+    elif kind == 'play_checkpoint':
+        outcome = 'пройдена' if event['success'] else 'не пройдена'
+        print(f"  Промежуточная проверка Play до шага {event['end']} · {outcome}", flush=True)
+    elif kind == 'authoring_focus':
+        print(f"  {event['steps_without_progress']} шагов без новых изменений или пройденных проверок. "
+              "Приостанавливаю общий поиск и справку.", flush=True)
     elif kind == "decision_review":
         print("  Сверяю причину остановки с результатами проверок и доступными действиями…"
               if event['reason'] == 'unsupported' else
@@ -360,7 +391,9 @@ def show_progress(event):
     elif kind == "tool_help":
         print("  Справка harness: " + event["query"], flush=True)
     elif kind == "recovery_started":
-        print("  Восстановление {}/3: {}".format(event["attempt"], event["failure"]["category"]), flush=True)
+        print("  Восстановление · {} · {}/{} · {}".format(event.get('domain', ''),
+              event.get('domain_attempt', event['attempt']), event.get('limit', 3),
+              event["failure"]["category"]), flush=True)
     elif kind == "recovery_decision":
         print("  Новый подход: " + event["decision"].get("reason", event["decision"].get("strategy", "")), flush=True)
     elif kind == "probe_revision":
@@ -396,6 +429,7 @@ def launch(argv=None, *, cli_main=None):
     parser.add_argument("--endpoint")
     parser.add_argument("--model")
     parser.add_argument("--no-editor", action="store_true")
+    parser.add_argument("--mcp-config", help="Явно выбранная конфигурация доверенных MCP-серверов")
     parser.add_argument("--setup", action="store_true")
     args = parser.parse_args(argv)
     print("\nUnreal Harness — интерактивный CLI\n")
@@ -533,6 +567,12 @@ def launch(argv=None, *, cli_main=None):
             if task == "/show" or task.startswith("/show "):
                 print(show_task(settings["project"], task[len("/show"):].strip() or None))
                 continue
+            if task == "/why" or task.startswith("/why "):
+                from .conversation import subject
+                from .task_evidence import format_evidence
+                selected = resolve_task_id(settings["project"], task[len("/why"):].strip() or session)
+                print(format_evidence(subject(settings["project"], selected)))
+                continue
             if task == "/continue" or task.startswith("/continue "):
                 from .task_store import load_task
                 selector = task[len("/continue"):].strip()
@@ -573,6 +613,10 @@ def launch(argv=None, *, cli_main=None):
                 parts = task.split(maxsplit=2)
                 if len(parts) == 3:
                     value = json.loads(parts[2])
+                    if parts[1] == 'catalog_size':
+                        current['catalog_mode'] = 'fixed'
+                    if parts[1] == 'max_commands':
+                        current['max_commands_mode'] = 'fixed'
                     current = validate_profile(dict(current, **{parts[1]: value}))
                     settings['model_profile'] = current
                     save_settings(settings)
@@ -594,18 +638,30 @@ def launch(argv=None, *, cli_main=None):
                     cli_main(["delete-actor", "--project", settings["project"], "--actor-label", label,
                               "--timeout", str(settings.get('model_profile', {}).get('unreal_timeout', 120))])
                 continue
-            if task.startswith("/") and not task.startswith(("/resume ", "/answer ")):
+            turn_session = session
+            if task == '/next' or task.startswith('/next '):
+                selector = task[len('/next'):].strip()
+                if selector:
+                    turn_session = resolve_task_id(settings['project'], selector)
+                task = '/next'
+            elif task.startswith("/") and not task.startswith(("/resume ", "/answer ")):
                 print("Неизвестная команда. /help — справка.")
                 continue
+            if task == '/next' or not task.startswith('/'):
+                from .conversation import route
+                turn = route(settings['project'], turn_session, task, mode)
+                if turn.intent == 'answer':
+                    print(turn.message)
+                    continue
+                if turn.intent == 'resume':
+                    print("Продолжаю сохранённую задачу · " + turn.task_id)
+                    task = "/resume " + turn.task_id
+                elif turn.intent == 'advance':
+                    turn_session = turn.task_id
+                    print("Перехожу к следующему этапу. Автоматические проверки сохранены.")
             if not settings.get("model"):
                 print("Сначала выберите модель через /setup.")
                 continue
-            if mode in {"auto", "review"} and session:
-                from .task_history import continuation_target
-                target = continuation_target(settings["project"], session, task)
-                if target:
-                    print("Продолжаю сохранённую задачу · " + target)
-                    task = "/resume " + target
             from .policy import infer_read_only
             auto_start = (settings.get("auto_editor", False) and not args.no_editor
                           and mode in {"auto", "review"} and not task.startswith("/") and not infer_read_only(task))
@@ -619,9 +675,10 @@ def launch(argv=None, *, cli_main=None):
             options = ["--project", settings["project"], "--model", settings["model"], "--permissions", mode,
                        "--timeout", str(budgets.get('unreal_timeout', 120)),
                        "--llm-timeout", str(budgets.get('timeout', 300)),
-                       "--task-timeout", str(budgets.get('task_timeout', 900)),
-                       '--max-commands', str(budgets.get('max_commands', 80))]
+                       "--task-timeout", str(budgets.get('task_timeout', 900))]
             options.extend(hook_options)
+            if args.mcp_config and mode in {'auto', 'review'}:
+                options.extend(['--mcp-config', args.mcp_config])
             if not skills_enabled:
                 options.append("--no-skills")
             if settings.get('model_profile'):
@@ -650,7 +707,7 @@ def launch(argv=None, *, cli_main=None):
                     selected = resolve_task_id(settings["project"], selected)
                 command = ["resume", selected, *options]
             else:
-                command = ["ask", task, *options, *(["--session", session] if session else [])]
+                command = ["ask", task, *options, *(["--session", turn_session] if turn_session else [])]
             cli_main(command, result_callback=remember, progress_callback=show_progress,
                      result_formatter=interactive_result, auto_save=True)
             if captured:

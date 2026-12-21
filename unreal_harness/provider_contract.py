@@ -1,6 +1,37 @@
 """Preserve a locally authoritative contract across provider response formats."""
 import copy
 import json
+import re
+
+
+def schema_keywords(schema):
+    """Collect constraint names only at schema nodes, never field names or literals."""
+    if not isinstance(schema, dict):
+        return set()
+    result = set(schema)
+    for key in ('properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'):
+        for child in schema.get(key, {}).values():
+            result.update(schema_keywords(child))
+    for key in ('items', 'additionalProperties', 'contains', 'not', 'if', 'then', 'else', 'propertyNames'):
+        result.update(schema_keywords(schema.get(key)))
+    for key in ('anyOf', 'allOf', 'oneOf', 'prefixItems'):
+        for child in schema.get(key, []):
+            result.update(schema_keywords(child))
+    return result
+
+
+def schema_rejection_features(detail, *, optional_fields=False):
+    """Classify explicit dialect constraints without treating API failures as schema errors."""
+    lower = detail.lower()
+    features = set()
+    if optional_fields and 'required' in lower and any(term in lower for term in (
+            'every key', 'all properties', 'all keys', 'each property')):
+        features.add('object:optional_fields')
+    for key in re.findall(r"""['"]([a-zA-Z$][a-zA-Z0-9$]*)['"] is not permitted""", detail):
+        features.add('keyword:' + key)
+    if "schema of 'type: \"object\"'" in lower:
+        features.add('root:non_object')
+    return features
 
 
 def provider_schema(schema):

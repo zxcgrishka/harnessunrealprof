@@ -22,6 +22,70 @@ def help_step(query):
 
 
 class GuidanceTests(unittest.TestCase):
+    def test_repeated_graph_read_keeps_discovery_and_authoring_through_wiring(self):
+        catalog = describe_contract()
+        planner = OpenAICompatiblePlanner(model='fixture-companions', profile={
+            'probe_schema': False, 'context_budget': 100000, 'catalog_size': 6})
+        context = dict(phase='action', read_only=False, history=[], steps_remaining=8, action_catalog=catalog,
+                       criteria=[dict(id='effect', command=dict(action='gameplay.verify_startup', arguments={}))],
+                       discovery={'used': 1, 'limit': 13, 'focus': False},
+                       decision_feedback={'repeated_read': {'observations': [{'action': 'blueprint.graph.inspect'}]}})
+        add = dict(status='act', reason='Create a branch', commands=[dict(id='gate', action='blueprint.graph.add_node',
+                   arguments=dict(blueprint='/Game/BP_Sensor', node_id='gate', node={'kind': 'branch'}))])
+        link = dict(status='act', reason='Wire branch', commands=[dict(id='wire', action='blueprint.graph.connect',
+                    arguments={'blueprint': '/Game/BP_Sensor', 'from': {'node': 'A', 'pin': 'then'},
+                               'to': {'node': 'B', 'pin': 'execute'}})])
+        with patch.object(planner, '_select_actions', return_value={'blueprint.compile', 'gameplay.set_mode'}), \
+                patch.object(planner, '_request', side_effect=[response(add), response(link)]) as request:
+            self.assertEqual(planner.next_step('Implement sensor behavior', context), add)
+            context.pop('decision_feedback')
+            context['history'] = [dict(phase='action', document={'commands': add['commands']},
+                                       result=dict(success=True, commands=[]))]
+            self.assertEqual(planner.next_step('Implement sensor behavior', context), link)
+        for call in request.call_args_list:
+            payload = call.args[0]
+            supplied = json.loads(payload['messages'][1]['content'])
+            self.assertTrue({'blueprint.graph.add_node', 'blueprint.graph.connect', 'blueprint.graph.inspect',
+                             'graph.search_functions', 'graph.describe_node'}
+                            <= set(supplied['known_contracts']))
+            self.assertIn('"const": "help"', json.dumps(payload['response_format']))
+
+    def test_stalled_replan_selects_next_contracts_without_another_inspection(self):
+        catalog = describe_contract(['blueprint.graph.add_node', 'blueprint.graph.connect', 'blueprint.graph.inspect'])
+        planner = OpenAICompatiblePlanner(model='fixture-replan', profile={'probe_schema': False})
+        decision = dict(strategy='replan', approach='Build the missing graph', reason='No connections',
+                        next_actions=['blueprint.graph.add_node', 'blueprint.graph.connect'])
+        with patch.object(planner, '_request', return_value=response(decision)) as request:
+            result = planner.recover_step('Build a device', {'action_catalog': catalog}, {'category': 'stagnation'})
+        self.assertEqual(result, decision)
+        schema = request.call_args.args[0]['response_format']['json_schema']['schema']
+        self.assertNotIn('"const": "inspect"', json.dumps(schema))
+
+    def test_explicit_contract_batch_remains_executable_with_fixed_play_and_many_probes(self):
+        catalog = describe_contract()
+        names = ['blueprint.graph.add_node', 'blueprint.graph.connect', 'blueprint.edit', 'graph.search_functions']
+        help_result = tool_help(catalog, ', '.join(names) + ' unavailable.action')
+        self.assertEqual([m['name'] for m in help_result['matches']], names)
+        self.assertEqual(help_result['unavailable_actions'], ['unavailable.action'])
+        probes = ['asset.inspect', 'blueprint.inspect', 'blueprint.widget.inspect', 'gameplay.inspect_level',
+                  'gameplay.verify_startup']
+        criteria = [dict(id=str(i), command=dict(action=name, arguments={})) for i, name in enumerate(probes)]
+        context = dict(phase='action', read_only=False, history=[], steps_remaining=8, action_catalog=catalog,
+                       criteria=criteria, tool_help=help_result)
+        planner = OpenAICompatiblePlanner(model='fixture-batch', profile={
+            'probe_schema': False, 'context_budget': 100000, 'catalog_size': 6})
+        with patch.object(planner, '_select_actions', return_value={'blueprint.compile', 'gameplay.verify_startup'}), \
+                patch.object(planner, '_request', return_value=response(FINISH)) as request:
+            planner.next_step('Build a device and test in Play', context)
+        payload = request.call_args.args[0]
+        supplied = json.loads(payload['messages'][1]['content'])
+        self.assertEqual([m['name'] for m in supplied['catalog']][:4], names)
+        self.assertIn('blueprint.graph.inspect', supplied['known_contracts'])
+        self.assertNotIn('gameplay.verify_startup', supplied['known_contracts'])
+        self.assertEqual(supplied['criteria'], criteria)
+        for name in names:
+            self.assertIn(name, json.dumps(payload['response_format']))
+
     def test_empty_model_action_cannot_bypass_failed_host_acceptance(self):
         world, planner = World(), OpenAICompatiblePlanner(profile={'fast_path': False, 'probe_schema': False, 'automatic_discovery': False}, model='fixture', max_corrections=0)
         steps = [RESEARCH, {'status': 'ready', 'goal': 'create folder', 'criteria': CRITERIA},

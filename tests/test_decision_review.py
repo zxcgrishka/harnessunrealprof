@@ -2,7 +2,7 @@ import unittest
 
 from test_task_agent import Planner, World, RESEARCH, CREATE, FINISH, act, command
 from unreal_harness.action_contract import describe_contract
-from unreal_harness.decision_review import review_evidence
+from unreal_harness.decision_review import missing_authoring_contracts, review_evidence
 from unreal_harness.task_agent import TaskAgent
 
 
@@ -11,6 +11,33 @@ READ = act('content.list', {'path': '/Game/Target'})
 
 
 class DecisionReviewTests(unittest.TestCase):
+    def test_stop_with_matching_editor_read_still_reviews_missing_operations_once(self):
+        class LimitedWindow(Planner):
+            def next_step(self, task, context):
+                self.last_step_contracts = {'content.list'}
+                return super().next_step(task, context)
+
+        world = World()
+        world.folders.add('/Game/Target')
+        planner = LimitedWindow([RESEARCH, READ, STOP, STOP])
+        report = TaskAgent(world, planner).run('Create folder')
+        self.assertEqual(report['phase'], 'unsupported')
+        self.assertEqual(len(planner.contexts), 4)
+        self.assertEqual(planner.contexts[-1]['decision_feedback']['missing_contracts'], ['content.create_folder'])
+        self.assertFalse(report['changed_objects'])
+
+    def test_missing_authoring_window_respects_current_milestone_and_live_tools(self):
+        query = command('blueprint.graph.inspect', {'blueprint': '/Game/BP_Sensor'})
+        history = [dict(phase='action', document=dict(commands=[query]), result=dict(success=True, commands=[
+            dict(id='step', data=dict(nodes=[], connections=[]), success=True)]))]
+        catalog = describe_contract(['blueprint.graph.inspect', 'blueprint.graph.connect', 'blueprint.graph.add_node'])
+        plan = dict(items=[dict(status='active', writes=['blueprint.graph.connect', 'blueprint.graph.remove_node'])])
+        shown = {'blueprint.graph.inspect'}
+        self.assertEqual(missing_authoring_contracts(history, catalog, plan, shown), ['blueprint.graph.connect'])
+        self.assertEqual(missing_authoring_contracts(history, catalog, plan, shown | {'blueprint.graph.connect'}), [])
+        plan['items'][0]['status'] = 'verified'
+        self.assertEqual(missing_authoring_contracts(history, catalog, plan, shown), [])
+
     def test_actionable_stop_gets_one_review_then_normal_verification(self):
         planner = Planner([RESEARCH, READ, STOP, CREATE, FINISH])
         report = TaskAgent(World(), planner).run('Create folder')

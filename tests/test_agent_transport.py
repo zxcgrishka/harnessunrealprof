@@ -93,7 +93,12 @@ class AgentTransportTests(unittest.TestCase):
     def test_late_response_is_archived_before_next_request(self):
         with tempfile.TemporaryDirectory() as directory:
             transport = FileExecutionTransport(directory, timeout=0.01, poll_interval=0.001)
-            with self.assertRaises(UnrealExecutionError):
+            # Expire only after publication. A real 10 ms deadline can expire
+            # while opening the mailbox and leave no pending request to recover.
+            def clock():
+                return 1.0 if transport.input_path.exists() else 0.0
+            with patch('unreal_harness.execution.time.monotonic', clock), self.assertRaisesRegex(
+                    UnrealExecutionError, 'status is unknown'):
                 transport.submit({"commands": []})
             old = json.loads(transport.pending_path.read_text())
             transport.result_path.write_text(json.dumps({"run_id": old["run_id"], "success": True, "commands": []}))

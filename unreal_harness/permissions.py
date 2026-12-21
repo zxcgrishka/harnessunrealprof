@@ -8,6 +8,11 @@ from .control import signature
 MODES = ("auto", "review", "plan", "read-only")
 
 
+def requires_write_permission(command):
+    """External servers cannot grant themselves read-only status."""
+    return str(command.get('action', '')).startswith('mcp.') or is_mutating(command)
+
+
 class ApprovalStop(Exception):
     def __init__(self, phase, proposal):
         self.phase = phase
@@ -20,7 +25,7 @@ def review_batch(document, criteria, mode, approve, emit, *, plan=None):
     if mode == "auto" or document.get("dry_run"):
         return
     commands = document["commands"]
-    writes = [c["id"] for c in commands if is_mutating(c)]
+    writes = [c["id"] for c in commands if requires_write_permission(c)]
     if not writes:
         return
     proposal = {"commands": copy.deepcopy(commands), "write_ids": writes,

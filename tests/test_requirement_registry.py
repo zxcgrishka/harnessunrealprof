@@ -13,7 +13,7 @@ class RegistryTests(unittest.TestCase):
         answers = [{'tasks': [{'title': 'Create deck', 'access': 'write', 'covers': ['req_1'],
                               'verification': 'inspect'}]},
                    {'requirements': [{'id': 'req_1', 'covered': False, 'reason': 'Three columns missing'}]}]
-        replies = [{'choices': [{'message': {'content': json.dumps(x)}}]} for x in answers]
+        replies = [{'choices': [{'message': {'content': json.dumps(x)}}]} for x in answers * 3]
         with patch.object(planner, '_request', side_effect=replies):
             with self.assertRaisesRegex(ValueError, 'Three columns missing'):
                 planner.plan_tasks(request, {'requirements': extract_requirements(request),

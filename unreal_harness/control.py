@@ -16,12 +16,14 @@ def signature(value):
 
 def command_key(command):
     args = command.get('arguments', {})
-    if command['action'] in {'blueprint.graph.inspect', 'graph.describe'} and isinstance(args, dict):
+    if command['action'] in {'blueprint.graph.inspect', 'graph.describe', 'blueprint.inspect',
+                             'blueprint.widget.inspect', 'blueprint.state.inspect'} and isinstance(args, dict):
         # Both runtime handlers use only the Blueprint and the graph name.
         # A legacy edit policy can be present in recorded read arguments.
         args = dict(args)
         args.pop('conflict_mode', None)
-        args.setdefault('graph', 'EventGraph')
+        if command['action'] in {'blueprint.graph.inspect', 'graph.describe'}:
+            args.setdefault('graph', 'EventGraph')
         path = args.get('blueprint')
         if isinstance(path, str) and path.startswith('/Game/') and ':' not in path:
             package, dot, name = path.partition('.')
@@ -122,7 +124,43 @@ def preferred_actions(catalog, task):
     return [name for name in candidates if name in available]
 
 
-def resolve_selection(catalog, selected, *, task='', criteria=(), known=(), read_only=False, limit=6):
+# Operations normally used together after reading the same target. Treat the
+# group as a routing preference, never as an executable recipe.
+AUTHORING_GROUPS = {
+    'blueprint.graph.inspect': ('blueprint.graph.add_node', 'blueprint.graph.connect',
+                                'blueprint.graph.set_pin_value'),
+}
+
+
+def authoring_contracts(catalog, reads, plan=None):
+    """Resolve edits from actual inspection contracts, even for behavioral criteria.
+
+    A Play predicate may never mention the asset or graph used to implement it.
+    Look for operations that both consume and verify against the observed data.
+    Return names only. The runtime catalog and milestone still bound the choice.
+    """
+    available = {m['name']: m for m in catalog}
+    allowed = set(available)
+    if plan:
+        active = next((item for item in plan['items'] if item['status'] != 'verified'), None)
+        allowed = set(active['writes']) if active else set()
+    result = []
+    for read in dict.fromkeys(reads):
+        if read not in available:
+            continue
+        matching = [m for m in catalog if m['mutates'] and m['name'] in allowed
+                    and read in (m.get('discovery') or []) and read in (m.get('verification_actions') or [])]
+        # Node creation and pin wiring form one editing operation across steps.
+        # Keep their schemas together even when the acceptance test is in Play.
+        priority = AUTHORING_GROUPS.get(read, ())
+        matching.sort(key=lambda m: (m.get('workflow') != available[read].get('workflow'),
+                                     priority.index(m['name']) if m['name'] in priority else len(priority),
+                                     m['name']))
+        result.extend(m['name'] for m in matching[:3])
+    return list(dict.fromkeys(result))
+
+
+def resolve_selection(catalog, selected, *, task='', criteria=(), known=(), requested=(), read_only=False, limit=6):
     """Expand a router subset from canonical metadata; never grant permissions."""
     by_name = {m['name']: m for m in catalog}
     preferred = preferred_actions(read_catalog(catalog) if read_only else catalog, task)
@@ -195,12 +233,24 @@ def resolve_selection(catalog, selected, *, task='', criteria=(), known=(), read
                 promoted = roots + [by_name[n] for n in reads]
                 promoted_names = {m['name'] for m in promoted}
                 ordered = promoted + [m for m in ordered if m['name'] not in promoted_names]
+    # Explicit, current help has priority over inferred tools and historical
+    # contracts. Load the live schemas, never schemas from the help response.
+    pinned = [name for name in dict.fromkeys(requested) if name in by_name
+              and (not read_only or not by_name[name]['mutates'])]
+    if pinned:
+        dependencies = list(dict.fromkeys(name for root in pinned
+                            for name in ACTION_METADATA.get(root, {}).get('discovery', [])
+                            if name in by_name and name not in pinned and not by_name[name]['mutates']))
+        workflows = {by_name[name].get('workflow') for name in pinned}
+        dependencies.sort(key=lambda name: by_name[name].get('workflow') not in workflows)
+        promoted = pinned + dependencies
+        ordered = [by_name[name] for name in promoted] + [m for m in ordered if m['name'] not in promoted]
     bounded = ordered[:limit]
     if not read_only and not any(m['mutates'] for m in bounded):
         write = next((m for m in ordered if m['mutates'] and m['name'] in selected),
                      next((m for m in ordered if m['mutates']), None))
-        if write:
-            bounded = [write, *bounded[:max(0, limit - 1)]]
+        if write and len(pinned) < limit:
+            bounded = bounded[:len(pinned)] + [write] + bounded[len(pinned):limit - 1]
     return bounded
 
 

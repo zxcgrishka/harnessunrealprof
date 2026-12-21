@@ -7,36 +7,13 @@ from .task_store import list_tasks, load_task
 
 def continuation_target(project, session, text):
     """Resolve a standalone continuation only within the selected session."""
-    def is_continuation(value):
-        return ' '.join(value.casefold().split()).rstrip('.!…') in {
-            'дальше', 'продолжи', 'продолжай', 'продолжи работу', 'продолжай работу',
-            'continue', 'resume', 'keep going'}
-
-    if not session or not is_continuation(text):
+    from .conversation import intent, route
+    if not session or intent(text) != 'continue':
         return None
-    seen = set()
-    while session and session not in seen:
-        seen.add(session)
-        state = load_task(project, session)
-        report = state['report']
-        if state['status'] != 'stopped' or report.get('success'):
-            return None
-        if report.get('phase') == 'clarification':
-            raise ValueError(f"Нужен ответ на уточнение. /answer {session} {report.get('question', '')}")
-        if report.get('outcome') == 'declined':
-            raise ValueError(f"Предложение отклонено. Для повторного рассмотрения введите /resume {session}")
-        if not is_continuation(state['task']):
-            return session
-        # Legacy clients planned the continuation itself as a new task. Only
-        # bypass a failed, inspection-only wrapper with a known parent.
-        from .action_contract import is_mutating
-        if (report.get('phase') != 'unsupported' or state.get('criteria')
-                or report.get('changed_objects') or report.get('partial_changes')
-                or any(is_mutating(c) for e in state['events'] if e.get('kind') == 'unreal_request'
-                       for c in e['document']['commands'])):
-            return session
-        session = state.get('parent_task_id')
-    return None
+    turn = route(project, session, text, 'review')
+    if turn.blocked:
+        raise ValueError(turn.message)
+    return turn.task_id if turn.intent == 'resume' else None
 
 
 def _text(value, limit=240):
@@ -112,7 +89,8 @@ def format_tasks(tasks, *, active=None):
 
 
 def format_prompt_plan(plan):
-    labels = {"active": "в работе", "planned": "ожидает", "verified": "проверено"}
+    labels = {"active": "в работе", "planned": "ожидает", "verified": "проверено", "blocked": "заблокировано",
+              "accepted_by_user": "подтверждено пользователем, ожидает автоматической проверки"}
     lines = ["План задач"]
     for index, item in enumerate(plan["items"], 1):
         lines.append(f"{index}. {_text(item['title'], 1200)} · {labels[item['status']]}")

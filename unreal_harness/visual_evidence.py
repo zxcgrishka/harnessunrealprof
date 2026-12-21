@@ -42,7 +42,7 @@ def visual_review_policy(task, commands=(), *, profile=None, image_available=Fal
         raise ValueError('Invalid visual_review mode')
     explicit = requires_visual_review(task)
     count = sum(isinstance(c, dict) and c.get('action') in SCENE_ACTIONS for c in commands)
-    requested = explicit or mode != 'off' and (count >= 5 or milestone and count > 0)
+    requested = explicit or mode != 'off' and (count >= 5 or (milestone or settings.get('continuous_vision')) and count > 0)
     required = explicit or requested and mode == 'required'
     result = {'requested': requested, 'required': bool(required), 'status': 'not_run',
               'reason': 'No scene milestone or explicit appearance request.'}

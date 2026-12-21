@@ -104,7 +104,7 @@ def criteria_errors(criteria, available, task, observations=(), known_classes=()
                     raise ValueError("Actor array order does not bind a target. Use path='actors', operator='contains', value={'label':'ExactLabel', ...requested properties...} so identity and state match the SAME actor.")
                 if criterion['path'] == 'actors' and criterion['operator'] == 'contains' and isinstance(criterion.get('value'), dict):
                     value = criterion['value']
-                    if set(value) & {'location', 'rotation', 'scale', 'static_mesh', 'primitive', 'material', 'materials', 'bounds', 'hidden', 'tags'} and not any(isinstance(value.get(k), str) and value[k] for k in ('label', 'name', 'path')):
+                    if set(value) & {'location', 'rotation', 'scale', 'static_mesh', 'primitive', 'material', 'materials', 'bounds', 'hidden', 'editor_hidden', 'tags'} and not any(isinstance(value.get(k), str) and value[k] for k in ('label', 'name', 'path')):
                         raise ValueError('Actor state check requires label, name or path in the same contains predicate; a transform alone can match an unrelated actor.')
                 if criterion["command"]["arguments"].get("selected_only") and not selection_requested(task):
                     raise ValueError("selected_only=true narrows the task to editor selection without user request. Use false or omit selected_only for the whole level")
@@ -128,9 +128,12 @@ def criteria_errors(criteria, available, task, observations=(), known_classes=()
     return issues[:8]
 
 
-def step_schema(command, memory=False, team=False, *, discovery=True):
+def step_schema(command, memory=False, team=False, *, discovery=True, behavior=None, checkpoint=False, external=None):
     variants = []
-    for status in ("act", "finish", "unsupported", "help", "clarify", "update_plan", *(("recall",) if memory else ()), *(("team",) if team else ())):
+    for status in ("act", "finish", "unsupported", "help", "clarify", "update_plan",
+                   *(("external",) if external else ()),
+                   *(("behavior",) if behavior else ()), *(("checkpoint",) if checkpoint else ()),
+                   *(("recall",) if memory else ()), *(("team",) if team else ())):
         if not discovery and status in {'help', 'recall'}:
             continue
         properties = {"status": {"const": status}, "reason": {"type": "string"},
@@ -139,6 +142,13 @@ def step_schema(command, memory=False, team=False, *, discovery=True):
         required = ["status", "reason", "commands"]
         if status == "act":
             properties["commands"]["minItems"] = 1
+        elif status == 'external':
+            properties['tool_name'] = {'type': 'string', 'enum': sorted(external)}
+            properties['arguments_json'] = {'type': 'string', 'minLength': 2, 'maxLength': 8192}
+            required.extend(['tool_name', 'arguments_json'])
+        elif status == 'behavior':
+            properties['program'] = behavior
+            required.append('program')
         elif status == "update_plan":
             names = {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 100}
             properties["milestones"] = {"type": "array", "minItems": 1, "maxItems": 20, "items": {
@@ -202,6 +212,10 @@ def validate_step(step, schema, *, task, phase, available):
     if step.get("status") == "act" and step.get("commands") == []:
         raise ValueError("An action step must not be empty")
     check(step, variant, "step", allow_refs=False)
+    if step['status'] == 'external':
+        import json
+        if phase != 'action' or not isinstance(json.loads(step['arguments_json']), dict):
+            raise ValueError('External calls require an action phase and a JSON object')
     if step["status"] == "team" and phase != "action":
         raise ValueError("Team operations require action phase")
     if step["status"] == "update_plan" and phase != "action":

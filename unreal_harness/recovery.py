@@ -1,7 +1,8 @@
 """Bounded recovery decisions and revisions of retrieval mechanics only."""
 import copy
 
-from .action_contract import validate_document
+from .action_contract import is_mutating, validate_document
+from .control import command_key, semantic_result, signature
 from .guidance import selection_requested
 
 
@@ -17,9 +18,62 @@ TERMINAL_FAILURES = frozenset({'context_limit', 'output_length', 'timeout', 'can
                                'permissions', 'refusal', 'unknown_execution'})
 
 
+def recovery_domain(problem):
+    """Attribute a recovery to its original failure, even if a repair reply is malformed."""
+    category = problem['category']
+    if category in {'verification', 'behavior_check'}:
+        return 'verification'
+    if category in {'stagnation', 'research_execution', 'criteria_inspection'}:
+        return 'discovery'
+    if category in {'execution', 'preflight'}:
+        commands = problem.get('commands') or []
+        if commands and all(c.get('action') and not is_mutating(c) for c in commands):
+            return 'discovery'
+        return 'execution'
+    return 'model'
+
+
 def failure(kind, error, **details):
     return {"category": kind, "error": str(error)[:1800], **details,
             "rule": "Preserve the original task, completed mutations and fixed predicates; never replay unknown execution."}
+
+
+def command_failure(phase, result):
+    """Keep the editor's failure reason even when dry-run failed before command dispatch."""
+    failed = [{k: v for k, v in c.items() if k in {
+        'id', 'action', 'success', 'error', 'error_code', 'changed_objects'}}
+        for c in result.get('commands', []) if not c.get('success') and not c.get('skipped')]
+    errors = [c.get('error') for c in failed] + [e.get('message') for e in result.get('errors', [])
+                                                if isinstance(e, dict)] + [result.get('error')]
+    cause = next((str(e) for e in errors if e), 'Unreal rejected the batch')
+    prefix = 'Preflight rejected before execution' if phase == 'preflight' else 'Known Unreal command failure'
+    return failure(phase, prefix + ': ' + cause, commands=failed)
+
+
+def diagnosed_repair(document, result, problem, inspection):
+    """Bind the next decision to a known failure and confirmed read-only evidence."""
+    if (problem['category'] not in {'preflight', 'execution'} or result.get('success') is not False
+            or inspection.get('phase') != 'recovery_inspect'):
+        return None
+    observation = inspection.get('result', {})
+    probes = inspection.get('document', {}).get('commands', [])
+    replies = observation.get('commands', [])
+    if (not probes or len(probes) != len(replies) or observation.get('success') is not True
+            or observation.get('dry_run') or inspection['document'].get('dry_run')
+            or observation.get('changed_objects') or any(
+                is_mutating(q) or r.get('success') is not True or r.get('skipped')
+                or r.get('id') != q.get('id') or r.get('action') != q.get('action')
+                or r.get('changed_objects') for q, r in zip(probes, replies))):
+        return None
+    failed = {c['id'] for c in problem.get('commands', []) if 'id' in c}
+    writes = [c for c in document['commands'] if is_mutating(c)
+              and (c['id'] in failed or (problem['category'] == 'preflight' and not failed))]
+    if not writes:
+        return None
+    key = signature([problem['category'], [command_key(c) for c in writes],
+                     [command_key(q) for q in probes], semantic_result(observation)])
+    return dict(key=key, actions=list(dict.fromkeys(c['action'] for c in writes)),
+                failure=problem, inspected_by=[q['action'] for q in probes])
 
 
 def revise_probe(criteria, overrides, criterion_id, patch, task):

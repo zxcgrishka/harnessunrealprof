@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.read_progress import repeated_read_evidence
+from unreal_harness.read_progress import partition_read_commands, repeated_read_evidence
 
 
 def command(action='blueprint.graph.inspect', **arguments):
@@ -9,8 +9,9 @@ def command(action='blueprint.graph.inspect', **arguments):
 
 
 def observation(cmd=None, **flags):
-    return dict(phase='action', document={'commands': [cmd or command()]},
-                result=dict(success=True, commands=[dict(id='q', success=True,
+    cmd = cmd or command()
+    return dict(phase='action', document={'commands': [cmd]},
+                result=dict(success=True, commands=[dict(id=cmd['id'], success=True,
                             data=dict(nodes=[{'guid': 'A'}], pins=[], connections=[]), **flags)]))
 
 
@@ -71,3 +72,58 @@ class RepeatedReadTests(unittest.TestCase):
         entry = observation(cmd)
         self.assertIsNone(repeated_read_evidence([cmd], [entry]))
         self.assertIsNotNone(repeated_read_evidence([cmd], [entry, entry]))
+
+    def test_partial_batch_retains_novel_read_and_exact_evidence(self):
+        old = command()
+        new = dict(command(blueprint='/Game/Other'), id='other')
+        history = [observation(old)]
+        original = copy.deepcopy(history)
+        kept, feedback = partition_read_commands([new, old], history)
+        self.assertEqual(kept, [new])
+        self.assertEqual(feedback['repeated_command_ids'], ['q'])
+        self.assertEqual(feedback['observations'][0]['history_index'], 0)
+        self.assertFalse(feedback['confirmed_repeat'])
+        self.assertEqual(history, original)
+
+    def test_alternating_batches_use_two_snapshots_to_confirm_stagnation(self):
+        a = command()
+        b = dict(command(blueprint='/Game/Other'), id='b')
+        history = [observation(a), observation(b), observation(a), observation(b)]
+        kept, feedback = partition_read_commands([b, a], history)
+        self.assertEqual(kept, [])
+        self.assertTrue(feedback['confirmed_repeat'])
+        self.assertEqual([r['history_index'] for r in feedback['observations']], [3, 2])
+
+    def test_reference_conditions_and_live_calls_preserve_entire_document(self):
+        base = command()
+        variants = [dict(base, condition={'unexpected': True}),
+                    dict(base, depends_on=['q']),
+                    dict(base, arguments={'blueprint': {'$ref': 'q.blueprint'}}),
+                    command('gameplay.verify_startup'), command('blueprint.compile')]
+        for variant in variants:
+            batch = [base, dict(variant, id='dependent')]
+            kept, feedback = partition_read_commands(batch, [observation(base)])
+            self.assertEqual(kept, batch)
+            self.assertIsNone(feedback)
+
+    def test_world_reads_are_always_fresh_without_replaying_independent_asset_reads(self):
+        base = command()
+        world = dict(command('gameplay.inspect_level'), id='world')
+        kept, feedback = partition_read_commands([base, world], [observation(base), observation(world)])
+        self.assertEqual(kept, [world])
+        self.assertEqual(feedback['repeated_command_ids'], ['q'])
+
+    def test_partial_results_do_not_hide_novel_evidence_or_failed_reads(self):
+        a = command()
+        b = dict(command(blueprint='/Game/Other'), id='b')
+        failed = observation(b)
+        failed['result']['commands'][0]['success'] = False
+        kept, feedback = partition_read_commands([a, b], [observation(a), failed])
+        self.assertEqual(kept, [b])
+        self.assertEqual(feedback['repeated_command_ids'], ['q'])
+
+    def test_mutation_and_resume_freshness_barriers_allow_new_observations(self):
+        a = command()
+        mutation = dict(document={'commands': [command('blueprint.compile')]}, result={'success': False})
+        for history in ([], [observation(), mutation]):
+            self.assertEqual(partition_read_commands([a], history), ([a], None))

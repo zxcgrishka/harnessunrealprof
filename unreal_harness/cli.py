@@ -109,6 +109,9 @@ def _common(parser: argparse.ArgumentParser) -> None:
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m unreal_harness", description="Submit deterministic Unreal harness actions")
     sub = parser.add_subparsers(dest="command", required=True)
+    from . import experiment_workspace, wasm_tools
+    experiment_workspace.register(sub)
+    wasm_tools.register(sub)
     p = sub.add_parser("start", help="Open guided interactive CLI with saved settings")
     p.add_argument("--project"); p.add_argument("--endpoint"); p.add_argument("--model")
     p.add_argument("--no-editor", action="store_true"); p.add_argument("--setup", action="store_true")
@@ -150,6 +153,7 @@ def make_parser() -> argparse.ArgumentParser:
             decision = p.add_mutually_exclusive_group()
             decision.add_argument("--approve-batch", help="Approve only the matching pending batch after fresh inspection")
             decision.add_argument("--answer", help="Answer a pending clarification and inspect the project again")
+            decision.add_argument("--resolve-external", help="Operator-confirmed MCP outcome ID=applied or ID=not_applied")
         if name != "chat":
             p.add_argument("task" if name == "ask" else "task_id")
         p.add_argument("--model"); p.add_argument("--endpoint"); p.add_argument("--api-key")
@@ -161,6 +165,8 @@ def make_parser() -> argparse.ArgumentParser:
         p.add_argument("--system-policy", help="Explicit path to trusted operator SYSTEM.md")
         p.add_argument("--instruction-scope", action="append", default=[], help="Project directory whose AGENTS.md ancestors apply")
         p.add_argument("--team-json", type=_json_value, help="Reviewer assignments as a JSON array. Uses additional model requests.")
+        p.add_argument('--mcp-config', help='Explicitly trusted local MCP server config (stdio)')
+        p.add_argument('--observation-tool', action='append', default=[], help='Operator-selected .wasm/.wat observation transform')
         p.add_argument("--authority-json", help="Explicit task write scope JSON")
         p.add_argument("--no-project-instructions", action="store_true", help="Skip the Unreal project's AGENTS.md")
         p.add_argument("--read-only", action="store_true", help="Forbid any mutation or save in the generated plan")
@@ -168,7 +174,7 @@ def make_parser() -> argparse.ArgumentParser:
         p.add_argument("--max-corrections", type=int, default=2, choices=range(3))
         p.add_argument("--llm-timeout", type=_positive_timeout, default=300.0, help="Timeout for each model request, separate from Unreal response timeout")
         p.add_argument("--max-steps", type=int, choices=range(2, 31), default=PROFILE_DEFAULTS['max_steps'])
-        p.add_argument("--max-commands", type=int, choices=range(1, 201), default=80)
+        p.add_argument("--max-commands", type=int, choices=range(1, 201))
         p.add_argument("--task-timeout", type=_positive_timeout, default=900.0)
         hook_options = p.add_mutually_exclusive_group()
         hook_options.add_argument("--hooks", help="Explicit path to a trusted local lifecycle hook configuration")
@@ -233,7 +239,7 @@ def _proposal_text(proposal):
 
 
 def _confirm_dirty_package(path):
-    print(f"При возобновлении обнаружены несохранённые изменения в {path}.", file=sys.stderr)
+    print(f"До начала задачи в {path} уже были несохранённые изменения.", file=sys.stderr)
     try:
         return input("Разрешить редактирование и сохранение этого пакета вместе с текущими правками "
                      "до конца этой попытки? [да/Нет] ").strip().casefold() in {"да", "д", "yes", "y"}
@@ -356,6 +362,12 @@ def _chat(args, agent, verification):
             if verb == "/show":
                 print(show_task(args.project, value or session))
                 continue
+            if session and not task.startswith('/'):
+                from .conversation import route
+                turn = route(args.project, session, task, mode)
+                if turn.intent == 'answer':
+                    print(turn.message)
+                    continue
             if verb == "/permissions":
                 if value:
                     if value not in MODES or ((args.read_only or args.permissions == "read-only") and value != "read-only"):
@@ -449,15 +461,23 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
     parser = make_parser()
     try:
         args = parser.parse_args(arguments)
+        if args.command == 'tool':
+            from .wasm_tools import dispatch
+            return dispatch(args)
+        if args.command == 'experiment':
+            from .experiment_workspace import dispatch
+            return dispatch(args)
         if args.command in {'ask', 'resume', 'chat'} and args.model_profile is not None:
             from .model_profile import profile as validate_profile
             raw_profile = args.model_profile
             configured = validate_profile(raw_profile)
             explicit = {word.split('=', 1)[0] for word in arguments if word.startswith('--')}
-            for key, flag, attribute in [('max_steps', '--max-steps', 'max_steps'), ('max_commands', '--max-commands', 'max_commands'),
+            for key, flag, attribute in [('max_steps', '--max-steps', 'max_steps'),
                                           ('task_timeout', '--task-timeout', 'task_timeout'), ('unreal_timeout', '--timeout', 'timeout')]:
                 if key in raw_profile and flag not in explicit:
                     setattr(args, attribute, configured[key])
+            if '--max-commands' not in explicit and configured['max_commands_mode'] == 'fixed':
+                args.max_commands = configured['max_commands']
             args.model_profile = dict(raw_profile)
             for key, flag, value in [('timeout', '--llm-timeout', args.llm_timeout), ('max_corrections', '--max-corrections', args.max_corrections)]:
                 if flag in explicit:
@@ -515,6 +535,14 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                 raise ValueError("Resume preserves stored settings; --single-pass, --read-only and --verify-json cannot override them")
             if args.command == "ask" and args.single_pass and args.session:
                 raise ValueError("--session requires the task agent")
+            if args.command == 'ask' and args.session and not args.verify_json:
+                from .conversation import route
+                turn = route(args.project, args.session, args.task, 'read-only' if args.read_only else args.permissions)
+                if turn.intent == 'answer':
+                    reply = dict(success=True, phase='conversation', task_id=turn.task_id, message=turn.message)
+                    print(json.dumps({'kind': 'task_result', 'report': reply} if args.jsonl else reply,
+                                     ensure_ascii=False) if args.jsonl or args.json else turn.message)
+                    return 0
             hooks = Hooks.from_file(args.hooks, expected_digest=args.hooks_digest) if args.hooks else (Hooks() if args.no_hooks else None)
             project, checks = inspect_project(args.project, allow_runtime_drift=True)
             if any(check["status"] == "fail" for check in checks):
@@ -527,6 +555,11 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             transport = transport_factory(project, timeout=args.timeout)
             planner = OpenAICompatiblePlanner(endpoint=args.endpoint, model=args.model, api_key=args.api_key, timeout=args.llm_timeout, max_corrections=args.max_corrections, profile=args.model_profile)
             planner.disable_skills = args.no_skills
+            if args.observation_tool:
+                from .observation_tools import ToolSet
+                if args.single_pass:
+                    raise ValueError('Observation tools require task mode')
+                planner.observation_tools = ToolSet(args.observation_tool)
             verification = json.loads(Path(args.verify_json).read_text(encoding="utf-8-sig")) if args.verify_json else None
             if args.jsonl:
                 def progress_callback(event):
@@ -552,34 +585,38 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                     raise ValueError("--team-json requires 1..4 assignments in task mode")
                 from .delegation import model_snapshot_reviewer
                 def worker():
-                    return OpenAICompatiblePlanner(endpoint=planner.endpoint, model=planner.model,
+                    reviewer = OpenAICompatiblePlanner(endpoint=planner.endpoint, model=planner.model,
                         api_key=None if planner.profile.get("oauth_account") else planner.api_key, timeout=planner.timeout, profile=dict(planner.profile))
+                    reviewer.ledger = planner.ledger
+                    return reviewer
                 policy_options.update(review_assignments=args.team_json, snapshot_reviewer=model_snapshot_reviewer(worker))
-            agent = AgentRun(transport, planner, permissions=args.permissions, approve=approve, hooks=hooks,
-                             project_instructions=not args.no_project_instructions, **policy_options) if args.single_pass else TaskAgent(transport, planner,
-                    permissions=args.permissions, approve=approve, project_instructions=not args.no_project_instructions, **policy_options,
-                    max_inspection_rounds=(args.model_profile or {}).get('max_inspection_rounds', 6),
-                    max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout,
-                    hooks=hooks, progress_callback=progress_callback, auto_save=auto_save,
-                    acknowledge_dirty=_confirm_dirty_package if approve is _confirm_batch else None)
-            from .prompt_plan import run_prompt, resume_prompt
-            if args.command == "chat":
-                return _chat(args, agent, verification)
-            if args.command == "resume":
-                result = resume_prompt(agent, args.task_id, answer=args.answer)
-            elif args.session:
-                result = run_prompt(agent, args.task, read_only=args.read_only, verify=verification, session=args.session)
-            else:
-                if args.single_pass:
-                    task = args.task
-                    for _ in range(5):
-                        result = agent.run(task, read_only=args.read_only, verify=verification,
-                                           preview=getattr(args, "preview", False), approve=_confirm_high_risk)
-                        if result.get("phase") != "clarification" or not result.get("clarification") or not _ask_clarification(result["clarification"]):
-                            break
-                        task += "\nUser clarification: " + result["clarification"]["answer"]
+            from .loop import external_session
+            with external_session(args) as external:
+                agent = AgentRun(transport, planner, permissions=args.permissions, approve=approve, hooks=hooks,
+                                 project_instructions=not args.no_project_instructions, **policy_options) if args.single_pass else TaskAgent(transport, planner, external_tools=external,
+                        permissions=args.permissions, approve=approve, project_instructions=not args.no_project_instructions, **policy_options,
+                        max_inspection_rounds=(args.model_profile or {}).get('max_inspection_rounds', 6),
+                        max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout,
+                        hooks=hooks, progress_callback=progress_callback, auto_save=auto_save,
+                        acknowledge_dirty=_confirm_dirty_package if approve is _confirm_batch else None)
+                from .prompt_plan import run_prompt, resume_prompt
+                if args.command == "chat":
+                    return _chat(args, agent, verification)
+                if args.command == "resume":
+                    result = resume_prompt(agent, args.task_id, answer=args.answer, external_resolution=args.resolve_external)
+                elif args.session:
+                    result = run_prompt(agent, args.task, read_only=args.read_only, verify=verification, session=args.session)
                 else:
-                    result = run_prompt(agent, args.task, read_only=args.read_only, verify=verification)
+                    if args.single_pass:
+                        task = args.task
+                        for _ in range(5):
+                            result = agent.run(task, read_only=args.read_only, verify=verification,
+                                               preview=getattr(args, "preview", False), approve=_confirm_high_risk)
+                            if result.get("phase") != "clarification" or not result.get("clarification") or not _ask_clarification(result["clarification"]):
+                                break
+                            task += "\nUser clarification: " + result["clarification"]["answer"]
+                    else:
+                        result = run_prompt(agent, args.task, read_only=args.read_only, verify=verification)
             if result_callback:
                 result_callback(result)
             public_result = redact(result, (getattr(planner, "api_key", None), args.api_key))

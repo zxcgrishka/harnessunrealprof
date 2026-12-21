@@ -13,3 +13,4 @@ include examples/hooks.json
 include examples/hooks.py
 include examples/context-hooks.json
 recursive-include examples/skills *.md
+recursive-include examples/wasm *.wat

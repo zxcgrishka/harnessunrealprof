@@ -196,11 +196,23 @@ class ProjectMemory:
         if not 1 <= max_turns <= 32:
             raise ValueError('Invalid lineage limit')
         turns, seen = [], set()
-        while task_id and task_id not in seen and len(turns) < max_turns:
-            seen.add(task_id)
-            state = self.load_checkpoint(task_id)
-            turns.append(self.handoff(task_id, max_chars=1800))
-            task_id = state.get('parent_task_id')
+        # The lineage index contains the unabridged prompt and parent. Loading
+        # every ancestor's complete event stream here is unnecessary.
+        newest = None
+        with self.connection() as db:
+            while task_id and task_id not in seen and len(turns) < max_turns:
+                seen.add(task_id)
+                row = db.execute('SELECT task, parent_task_id, status FROM tasks WHERE task_id=?',
+                                 (task_id,)).fetchone()
+                if row is None:
+                    raise FileNotFoundError("Task checkpoint not found: " + task_id)
+                if newest and row[0] == newest[0]:
+                    turns.append(dict(task_id=task_id, status=row[2], same_prompt_as=newest[1],
+                                      details_in_archive=True))
+                else:
+                    turns.append(self.handoff(task_id, max_chars=1800))
+                    newest = (row[0], task_id)
+                task_id = row[1]
         return {'turns': turns, 'older_task_id': task_id, 'truncated': bool(task_id)}
 
     def record_knowledge(self, key, text, *, kind, scope, source_task_id, source_seq):
