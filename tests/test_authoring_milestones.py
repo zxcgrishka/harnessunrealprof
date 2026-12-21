@@ -4,13 +4,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness import work_plan
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.decision_review import observed_matches
-from unreal_harness.providers import PlanningFailure
-from unreal_harness.progress_guard import ProgressGuard
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.planning import work_plan
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.planning.decision_review import observed_matches
+from unreal_harness.unreal.planner import PlanningFailure
+from unreal_harness.recovery.progress_guard import ProgressGuard
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.session.agent import TaskAgent
 from test_task_agent import CREATE, CRITERIA, FINISH, RESEARCH, Planner, World, act, command
 
 

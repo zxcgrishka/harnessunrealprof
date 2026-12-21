@@ -2,9 +2,9 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.control import signature
-from unreal_harness.providers import OpenAICompatiblePlanner
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.security.identity import signature
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 
 
 class InspectionRoutingTests(unittest.TestCase):

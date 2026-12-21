@@ -6,7 +6,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness import interactive, task_history
+from unreal_harness.session import interactive
+from unreal_harness.session import history as task_history
 
 
 class InteractiveHistoryTests(unittest.TestCase):

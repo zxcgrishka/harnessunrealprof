@@ -3,8 +3,8 @@ from unittest.mock import patch
 
 from test_blueprint_revisions import ADD, BP, CHECK, COMPILE
 from test_task_agent import Planner, World, RESEARCH, act
-from unreal_harness.requirements import pending_blueprint_compiles, new_blueprint_save_checks
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.verification.requirements import pending_blueprint_compiles, new_blueprint_save_checks
+from unreal_harness.session.agent import TaskAgent
 
 
 class RevisionEditor(World):
@@ -53,7 +53,7 @@ class FinalizationBudgetTests(unittest.TestCase):
                 approvals = []
                 agent = TaskAgent(world, planner, permissions='review', max_steps=steps,
                                   max_commands=commands, approve=lambda p: approvals.append(p) or True)
-                with patch('unreal_harness.reopen.verify_saved_state', return_value={
+                with patch('unreal_harness.verification.reopen.verify_saved_state', return_value={
                         'success': True, 'checks': [], 'result': {'commands': []}}):
                     report = agent.run('Edit the Blueprint, compile and save')
                 self.assertEqual(report['phase'], 'budget', report.get('error'))

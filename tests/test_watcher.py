@@ -73,7 +73,7 @@ class WatcherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copy2(ROOT / "templates/unreal-project/Content/Python/init_unreal.py", root / "init_unreal.py")
-            shutil.copy2(ROOT / "unreal_harness/action_contract.py", root / "action_contract.py")
+            shutil.copy2(ROOT / "unreal_harness/unreal/contracts/action_contract.py", root / "action_contract.py")
             (root / "execute_actions.py").write_text("from pathlib import Path\nPath(__file__).with_name('executed').write_text('yes')\n")
             args = {"path": "/Game/Test"} if action == "content.create_folder" else {}
             document = {"run_id": "pending", "commands": [{"id": "task", "action": action, "arguments": args}]}

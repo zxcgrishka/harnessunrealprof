@@ -5,11 +5,11 @@ import unittest
 from collections import deque
 from pathlib import Path
 from unittest.mock import patch
-from unreal_harness.task_store import load_task
+from unreal_harness.session.store import load_task
 
 from test_prompt_plan import World, command, act, RESEARCH
-from unreal_harness.prompt_plan import resume_prompt, run_prompt
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.planning.prompt_plan import resume_prompt, run_prompt
+from unreal_harness.session.agent import TaskAgent
 
 FINISH = {"status": "finish", "reason": "done", "commands": []}
 
@@ -89,7 +89,7 @@ class GoalBehaviorTests(unittest.TestCase):
             self.assertFalse(result['deferred_acceptance'][first['task_id']][0]['success'])
 
     def test_memory_failure_does_not_publish_continuation(self):
-        from unreal_harness.task_agent import ProjectMemory
+        from unreal_harness.session.agent import ProjectMemory
         save = ProjectMemory.save
         def faulty(memory, state, **kwargs):
             if state['report'].get('continue_independent'):

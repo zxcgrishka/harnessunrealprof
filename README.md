@@ -499,7 +499,7 @@ py scripts/run_agent_evals.py --project "D:\Projects\YourProject\YourProject.upr
 
 ## Проверка планов и исправление ошибок модели
 
-CLI и Unreal используют один контракт: `unreal_harness/action_contract.py`. Установщик копирует его в `Content/Python/action_contract.py`. Контракт содержит схемы всех аргументов, вложенных Blueprint-операций, ограничения и примеры. `system.describe_actions` возвращает эти схемы; [полный JSON-каталог](docs/action-contract.json) генерируется командой `py scripts/export_action_contract.py`. Проверка актуальности: `py scripts/export_action_contract.py --check`.
+CLI и Unreal используют один контракт: `unreal_harness/unreal/contracts/action_contract.py`. Установщик копирует его в `Content/Python/action_contract.py`. Контракт содержит схемы всех аргументов, вложенных Blueprint-операций, ограничения и примеры. `system.describe_actions` возвращает эти схемы; [полный JSON-каталог](docs/action-contract.json) генерируется командой `py scripts/export_action_contract.py`. Проверка актуальности: `py scripts/export_action_contract.py --check`.
 
 В `ask` большой каталог сначала сокращается отдельным запросом к модели, затем ей передаются полные схемы выбранных действий. Неверный JSON или аргументы отправляются модели вместе с предыдущим ответом и точной ошибкой. По умолчанию разрешены две попытки исправления (`--max-corrections 0`, `1` или `2`). CLI и Unreal валидируют весь пакет, включая раскрытые рецепты, до исполнения. Dry-run проверяет план, но не читает уровень и не гарантирует существование всех native объектов: чтение выполняется отдельным настоящим вызовом.
 

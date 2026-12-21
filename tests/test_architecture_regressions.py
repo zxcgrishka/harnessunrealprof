@@ -4,12 +4,12 @@ import math
 import unittest
 from pathlib import Path
 
-from unreal_harness.action_contract import check, validate_arguments
-from unreal_harness.goal_checks import goal_probes, verify_goal
+from unreal_harness.unreal.contracts.action_contract import check, validate_arguments
+from unreal_harness.verification.goal_checks import goal_probes, verify_goal
 from unreal_harness.policy import requests_play_verification, infer_read_only, forbids_play
-from unreal_harness.scene_program import compile_program, _require_revision, milestones, _cost
-from unreal_harness.scene_context import project_inventory
-from unreal_harness.spatial_checks import check_geometry
+from unreal_harness.unreal.scene.program import compile_program, _require_revision, milestones, _cost
+from unreal_harness.unreal.scene.context import project_inventory
+from unreal_harness.unreal.spatial.checks import check_geometry
 from test_scene_verification import walkway
 from test_scene_program import gallery
 from test_goal_checks import reply, actor

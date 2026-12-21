@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from unreal_harness.project_instructions import (read_instructions, with_instructions,
+from unreal_harness.instructions import (read_instructions, with_instructions,
                                                 authority_policy, validate_authority, load_authority)
 
 

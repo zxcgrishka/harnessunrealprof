@@ -536,7 +536,7 @@ def validate_recovery_result(result):
 def main(argv=None):
     args = parse_args(argv)
     sys.path.insert(0, str(REPO_ROOT))
-    from unreal_harness.execution import commandlet_session
+    from unreal_harness.execution.transport import commandlet_session
     with commandlet_session(args.project.expanduser().resolve().parent):
         return run_smoke(args)
 

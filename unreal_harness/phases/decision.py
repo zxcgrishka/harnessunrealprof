@@ -1,21 +1,21 @@
 import copy
-from ..acceptance import validate_criteria
-from ..action_contract import is_mutating
-from ..compatibility import validate_runtime_commands
-from ..guidance import execution_feedback
-from ..providers import PlanningFailure
-from ..recovery import effective_criteria
-from ..observability import redact
-from ..control import signature
-from ..goal_checks import goal_probes
-from ..requirements import persistence_probes, requests_save
-from .. import work_plan
-from ..decision_review import allowed_catalog, observed_matches, review_stop
-from ..authoring_tools import tool_requirements
-from ..authoring_session import planning_view, play_checkpoint
-from ..behavior_ir import lower_behavior
-from ..dimensions import dimension_probes
-from ..loop_state import Next
+from ..verification.acceptance import validate_criteria
+from ..unreal.contracts.action_contract import is_mutating
+from ..unreal.contracts.compatibility import validate_runtime_commands
+from ..unreal.guidance import execution_feedback
+from ..providers.errors import PlanningFailure
+from ..recovery.strategies import effective_criteria
+from ..diagnostics.observability import redact
+from ..security import signature
+from ..verification.goal_checks import goal_probes
+from ..verification.requirements import persistence_probes, requests_save
+from ..planning import work_plan
+from ..planning.decision_review import allowed_catalog, observed_matches, review_stop
+from ..unreal.blueprint.tools import tool_requirements
+from ..unreal.blueprint.session import planning_view, play_checkpoint
+from ..unreal.blueprint.behavior_ir import lower_behavior
+from ..unreal.spatial.dimensions import dimension_probes
+from ..session.loop_state import Next
 
 def decide(agent, task, read_only, turn):
     if len(agent.history) - (agent.compaction or {}).get('history_offset', 0) >= 16:
@@ -42,7 +42,7 @@ def decide(agent, task, read_only, turn):
         step_context["compaction"] = copy.deepcopy(agent.compaction)
     step_context['active_plan'] = copy.deepcopy(agent.active_plan)
     if agent.review_assignments is not None and turn.phase == "action":
-        from ..delegation import TeamSession
+        from ..subagents import TeamSession
         if agent.team_session is None:
             agent.team_session = TeamSession(agent.review_assignments, agent.snapshot_reviewer)
         step_context['team_enabled'] = True
@@ -208,7 +208,7 @@ def decide(agent, task, read_only, turn):
             commands = agent._graph_batch(turn.program, state, agent.history, live,
                                    getattr(agent.planner, 'profile', {}).get('max_mutations', 12))
             if not commands and turn.compile_pending:
-                from ..requirements import forbids_save
+                from ..verification.requirements import forbids_save
                 save = requests_save(task, read_only=False) and not forbids_save(
                     agent.prompt_plan['task'] if agent.prompt_plan else task)
                 commands = [dict(id='behavior_compile', action='blueprint.compile',
@@ -318,7 +318,7 @@ def decide(agent, task, read_only, turn):
                 turn.decision_feedback = dict(facts, proposed_stop=turn.step.get('reason', '')[:500])
                 agent._event({'kind': 'decision_review', 'reason': 'unsupported', 'evidence': facts})
                 return Next.DECIDE
-        from ..goal_execution import strategy
+        from ..planning.goal_execution import strategy
         decision = strategy(agent, 'execution', turn.step.get('reason', ''), available=turn.available)
         if decision == 'alternative':
             turn.decision_feedback = {'proposed_stop': turn.step.get('reason', '')[:500]}

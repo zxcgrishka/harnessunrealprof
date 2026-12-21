@@ -1,6 +1,6 @@
 import unittest
 
-from unreal_harness.blueprint_plan import blueprint_criteria
+from unreal_harness.unreal.blueprint.plan import blueprint_criteria
 
 
 class BlueprintPlanTests(unittest.TestCase):
@@ -46,8 +46,8 @@ class BlueprintPlanTests(unittest.TestCase):
             blueprint_criteria(self.task, self.commands)
 
     def test_supports_natural_language_character_blueprint_and_regression_guards(self):
-        from unreal_harness.comparisons import result_hints
-        from unreal_harness.guidance import resolve_known_help
+        from unreal_harness.verification.predicates import result_hints
+        from unreal_harness.unreal.guidance import resolve_known_help
         from unreal_harness.policy import missing_explicit_capability
         commands = [
             {'id': 'create', 'action': 'blueprint.create', 'arguments': {
@@ -65,9 +65,9 @@ class BlueprintPlanTests(unittest.TestCase):
 
     def test_character_bounded_plan_filters_graph_actions_and_avoids_existing_name(self):
         from unittest.mock import patch
-        from unreal_harness.action_contract import describe_contract
-        from unreal_harness.control import signature
-        from unreal_harness.providers import OpenAICompatiblePlanner
+        from unreal_harness.unreal.contracts.action_contract import describe_contract
+        from unreal_harness.security.identity import signature
+        from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 
         task = 'создай персонажа, чтобы он мог ходить'
         catalog = describe_contract()
@@ -90,4 +90,3 @@ class BlueprintPlanTests(unittest.TestCase):
         props = sent_catalog[0]['arguments_schema']['properties']
         self.assertEqual(props['name']['const'], 'BP_Character_2')
         self.assertEqual(props['parent_class']['enum'], ['/Script/Engine.Character'])
-

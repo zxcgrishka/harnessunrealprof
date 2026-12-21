@@ -6,9 +6,9 @@ from pathlib import Path
 from test_authoring_milestones import lookups
 from test_recovery import AdaptivePlanner
 from test_task_agent import CREATE, FINISH, RESEARCH, World, act
-from unreal_harness.progress_guard import ProgressGuard
-from unreal_harness.recovery import command_failure, diagnosed_repair
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.recovery.progress_guard import ProgressGuard
+from unreal_harness.recovery.strategies import command_failure, diagnosed_repair
+from unreal_harness.session.agent import TaskAgent
 
 
 INSPECT = dict(strategy='inspect', reason='Check current state', commands=RESEARCH['commands'])

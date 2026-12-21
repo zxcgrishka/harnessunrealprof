@@ -9,17 +9,17 @@ from urllib.error import HTTPError
 
 from test_goal_behavior import GoalPlanner, FINISH
 from test_prompt_plan import RESEARCH, World, act
-from unreal_harness.model_routing import InferenceBudget
-from unreal_harness.project_state import project_state
-from unreal_harness.prompt_plan import run_prompt
-from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.visual_evidence import visual_review_policy
+from unreal_harness.providers.routing import InferenceBudget
+from unreal_harness.unreal.state import project_state
+from unreal_harness.planning.prompt_plan import run_prompt
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, ProviderError
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.visual.evidence import visual_review_policy
 
 
 class LegacyProfileTests(unittest.TestCase):
     def test_expanded_profile_predating_routing_preserves_auto_limits(self):
-        from unreal_harness.model_profile import DEFAULTS, profile
+        from unreal_harness.providers.profile import DEFAULTS, profile
         old = dict(DEFAULTS)
         for key in ('catalog_mode', 'max_commands_mode', 'worker_models', 'fallback_model',
                     'model_prices', 'request_budget', 'token_budget', 'continuous_vision'):
@@ -94,7 +94,7 @@ class AutonomousExecutionTests(unittest.TestCase):
         child = GoalPlanner(first_blocked=False)
         calls = []
         agent = TaskAgent(self.world, parent, permissions='review', approve=lambda p: calls.append(p) or True)
-        with patch('unreal_harness.model_routing.worker', return_value=child) as dispatch:
+        with patch('unreal_harness.providers.routing.worker', return_value=child) as dispatch:
             result = run_prompt(agent, 'Create both folders')
         self.assertTrue(result['success'], result.get('error'))
         dispatch.assert_called_once_with(parent, 'creator')

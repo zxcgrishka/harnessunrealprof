@@ -7,12 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from unreal_harness import interactive
-from unreal_harness.evaluation import quality_metrics
-from unreal_harness.providers import OpenAICompatiblePlanner
+from unreal_harness.session import interactive
+from unreal_harness.diagnostics.evaluation import quality_metrics
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 from unreal_harness.skills import SkillRegistry, activate_skills
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_history import context_report
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.history import context_report
 from test_task_agent import World, RESEARCH, CREATE, FINISH, CRITERIA
 
 
@@ -87,8 +87,8 @@ class ProjectExtensions(unittest.TestCase):
         state = {'task_id': 'a' * 32, 'events': [
             {'kind': 'hook_result', 'event': 'session_start', 'name': 'limit', 'success': False,
              'output': {'reason': 'private payload'}}]}
-        with patch('unreal_harness.task_history.load_task', return_value=state), \
-                patch('unreal_harness.task_history.list_tasks', return_value=[state]):
+        with patch('unreal_harness.session.history.load_task', return_value=state), \
+                patch('unreal_harness.session.history.list_tasks', return_value=[state]):
             report = context_report(self.project)
         self.assertIn('session_start · limit', report)
         self.assertNotIn('private payload', report)

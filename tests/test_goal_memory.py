@@ -3,8 +3,8 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from unreal_harness.goal_memory import remember, projection, LIMIT
-from unreal_harness.session_context import planning_context
+from unreal_harness.memory.goal_memory import remember, projection, LIMIT
+from unreal_harness.context.session import planning_context
 
 
 class GoalMemoryTests(unittest.TestCase):

@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.read_progress import partition_read_commands, repeated_read_evidence
+from unreal_harness.recovery.read_progress import partition_read_commands, repeated_read_evidence
 
 
 def command(action='blueprint.graph.inspect', **arguments):

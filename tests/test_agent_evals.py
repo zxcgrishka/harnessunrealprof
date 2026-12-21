@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from unreal_harness.evaluation import load_suite, render, score
+from unreal_harness.diagnostics.evaluation import load_suite, render, score
 from scripts.run_agent_evals import case_metrics, main, reopen_case
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +35,7 @@ class AgentEvaluationTests(unittest.TestCase):
                     patch('scripts.run_agent_evals.TaskAgent') as agent, \
                     patch('scripts.run_agent_evals.EvalTransport') as transport, \
                     patch('scripts.run_agent_evals.score', return_value=dict(success=True)), \
-                    patch('unreal_harness.prompt_plan.run_prompt', side_effect=execute):
+                    patch('unreal_harness.planning.prompt_plan.run_prompt', side_effect=execute):
                 transport.return_value.pending_path.exists.return_value = False
                 transport.return_value.submit.return_value = dict(success=True)
                 self.assertEqual(main(['--suite', str(ROOT / 'evals/reliability-tasks.json'), '--case', 'find_actor',

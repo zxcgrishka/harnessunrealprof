@@ -3,8 +3,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.scene_program import compile_program, readback
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.unreal.scene.program import compile_program, readback
 
 
 def walkway():
@@ -29,8 +29,8 @@ def native_deck():
 
 class SceneVerificationTests(unittest.TestCase):
     def test_negotiated_runtime_must_support_all_required_measurements(self):
-        from unreal_harness.action_contract import describe_contract
-        from unreal_harness.scene_verification import require_inspection_support
+        from unreal_harness.unreal.contracts.action_contract import describe_contract
+        from unreal_harness.unreal.scene.verification import require_inspection_support
         catalog = copy.deepcopy(describe_contract(['level.inspect']))
         program, evidence = walkway(), []
         compile_program(program, evidence=evidence)

@@ -2,9 +2,9 @@ import copy
 import types
 import unittest
 
-from unreal_harness.requirement_registry import migrate_saved_plan, record_stage, final_check
-from unreal_harness.prompt_plan import activate
-from unreal_harness.providers import OpenAICompatiblePlanner
+from unreal_harness.planning.requirement_registry import migrate_saved_plan, record_stage, final_check
+from unreal_harness.planning.prompt_plan import activate
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 
 
 def saved_plan():
@@ -23,7 +23,7 @@ def checkpoint():
 
 class MigrationTests(unittest.TestCase):
     def test_shared_checks_are_sent_once_and_only_for_final_review(self):
-        from unreal_harness.requirement_registry import requirement_sources, review_complete_request
+        from unreal_harness.planning.requirement_registry import requirement_sources, review_complete_request
         plan = migrate_saved_plan(saved_plan(), lambda ident: checkpoint())
         self.assertTrue(all('evidence' not in r for r in requirement_sources(plan)))
         planner = types.SimpleNamespace(_structured=lambda instruction, context, *args: context)

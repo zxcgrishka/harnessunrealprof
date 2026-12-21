@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from unreal_harness import experiment_workspace as experiments
+from unreal_harness.execution import experiment_workspace as experiments
 
 
 class ExperimentWorkspaceTests(unittest.TestCase):

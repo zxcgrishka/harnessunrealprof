@@ -2,7 +2,7 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from unreal_harness import oauth
+from unreal_harness.providers import oauth
 
 CONFIG = {'device_endpoint': 'https://id.example/device', 'token_endpoint': 'https://id.example/token',
           'client_id': 'registered', 'api_endpoint': 'https://api.example/v1', 'models': ['allowed']}

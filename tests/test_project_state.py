@@ -1,8 +1,8 @@
 import copy
 import unittest
 
-from unreal_harness.project_state import project_state, summary
-from unreal_harness.dependency_plan import build_plan, next_objective
+from unreal_harness.unreal.state import project_state, summary
+from unreal_harness.planning.dependency_plan import build_plan, next_objective
 
 
 def criterion(ident, action='asset.inspect', target='/Game/BP_Sensor'):

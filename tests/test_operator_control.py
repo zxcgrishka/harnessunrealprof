@@ -8,12 +8,12 @@ from unittest.mock import Mock, patch
 
 from test_task_agent import CREATE, FINISH, RESEARCH, Planner, World, act
 from unreal_harness.cli import main
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task
-from unreal_harness.permissions import approve_once
-from unreal_harness.session_control import request_pause
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.project_instructions import read_instructions
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task
+from unreal_harness.security.permissions import approve_once
+from unreal_harness.session.control import request_pause
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.instructions import read_instructions
 
 
 class OperatorTests(unittest.TestCase):

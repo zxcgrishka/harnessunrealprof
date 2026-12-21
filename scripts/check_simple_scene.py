@@ -12,10 +12,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.execution import FileExecutionTransport
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.verification import equivalent
+from unreal_harness.execution.transport import FileExecutionTransport
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.verification.checks import equivalent
 
 
 def main():

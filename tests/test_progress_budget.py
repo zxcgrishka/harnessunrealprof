@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock
 
 from test_task_agent import Planner, World, CRITERIA, RESEARCH, CREATE, FINISH, act, command
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.session.agent import TaskAgent
 
 
 class ProgressBudgetTests(unittest.TestCase):

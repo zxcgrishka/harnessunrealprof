@@ -1,20 +1,20 @@
 import copy
-from ..acceptance import evaluate_criteria
-from ..action_contract import is_mutating
-from ..recovery import failure, effective_criteria
-from ..goal_checks import goal_probes, verify_goal
-from ..requirements import persistence_probes, persistence_errors, requests_save
-from ..control import completed_mutations
-from .. import work_plan
-from ..dimensions import dimension_probes, verify_dimensions
-from ..visual_evidence import visual_evidence
-from ..scene_program import readback
-from ..loop_state import Next
+from ..verification.acceptance import evaluate_criteria
+from ..unreal.contracts.action_contract import is_mutating
+from ..recovery.strategies import failure, effective_criteria
+from ..verification.goal_checks import goal_probes, verify_goal
+from ..verification.requirements import persistence_probes, persistence_errors, requests_save
+from ..unreal.contracts.identity import completed_mutations
+from ..planning import work_plan
+from ..unreal.spatial.dimensions import dimension_probes, verify_dimensions
+from ..unreal.visual.evidence import visual_evidence
+from ..unreal.scene.program import readback
+from ..session.loop_state import Next
 
 def verify_outcome(agent, task, read_only, turn):
     turn.decision_feedback = None
     if turn.phase in {"research", "reconcile"}:
-        from ..transitions import finish_transition
+        from ..recovery.transitions import finish_transition
         transition = finish_transition(agent.history, effective_criteria(agent.criteria, agent.probe_overrides),
                                        agent.attempt_start)
         agent._event(dict(kind='verification_transition', **transition))
@@ -72,7 +72,7 @@ def verify_outcome(agent, task, read_only, turn):
             checks.append({"id": agent._requirement_id("visual", reserved), "host_requirement": "visual",
                            "description": visual["reason"], "success": True})
     if requests_save(task, read_only=read_only) and (agent.changed or disk_count or completed_mutations(agent.events)) and all(c['success'] for c in checks):
-        from ..reopen import verify_saved_state
+        from ..verification.reopen import verify_saved_state
         report = verify_saved_state(getattr(agent.transport, 'project_root', None) or '',
             [p for p in probes if not is_mutating(p['command'])], agent._world_evidence + agent.history, timeout=agent._remaining())
         if report['success']:
@@ -167,7 +167,7 @@ def verify_outcome(agent, task, read_only, turn):
         agent._extend_steps(2, turn.scene, 'verification')
         return Next.DECIDE
     if agent.prompt_plan and callable(getattr(agent.planner, 'review_strategy', None)):
-        from ..goal_execution import strategy
+        from ..planning.goal_execution import strategy
         failures = ', '.join(c['id'] for c in checks if not c['success'])
         verdict = strategy(agent, 'verification', 'Failed fixed checks: ' + failures, available=turn.available)
         if verdict == 'alternative':

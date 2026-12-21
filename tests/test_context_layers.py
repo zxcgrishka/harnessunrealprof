@@ -4,7 +4,7 @@ import unittest
 
 from unreal_harness.context import ContextManager
 from unreal_harness.context.manager import ContextManager as LayerManager
-from unreal_harness.model_profile import profile
+from unreal_harness.providers.profile import profile
 
 
 class ContextLayerTests(unittest.TestCase):

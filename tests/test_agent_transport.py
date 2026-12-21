@@ -58,7 +58,7 @@ class AgentTransportTests(unittest.TestCase):
             thread = threading.Thread(target=watcher)
             thread.start()
             try:
-                with patch("unreal_harness.health.task_readiness", return_value={"success": True}):
+                with patch("unreal_harness.diagnostics.health.task_readiness", return_value={"success": True}):
                     result = AgentRun(transport, planner).run("inspect", read_only=True)
                 self.assertTrue(result["success"], result)
             finally:
@@ -97,7 +97,7 @@ class AgentTransportTests(unittest.TestCase):
             # while opening the mailbox and leave no pending request to recover.
             def clock():
                 return 1.0 if transport.input_path.exists() else 0.0
-            with patch('unreal_harness.execution.time.monotonic', clock), self.assertRaisesRegex(
+            with patch('unreal_harness.execution.transport.time.monotonic', clock), self.assertRaisesRegex(
                     UnrealExecutionError, 'status is unknown'):
                 transport.submit({"commands": []})
             old = json.loads(transport.pending_path.read_text())

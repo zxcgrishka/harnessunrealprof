@@ -1,5 +1,5 @@
 """Discover project-local declarative skills without executing files."""
-from ..task_store import project_root
+from ..session.paths import project_root
 from .loader import _metadata
 
 class SkillRegistry:

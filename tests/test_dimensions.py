@@ -3,7 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
-from unreal_harness.dimensions import (extract_dimensions, dimension_probes,
+from unreal_harness.unreal.spatial.dimensions import (extract_dimensions, dimension_probes,
                                        validate_dimension_plan, verify_dimensions)
 
 AURORA = ('Создай платформу из цилиндров диаметром 20, 17 и 14 метров, '

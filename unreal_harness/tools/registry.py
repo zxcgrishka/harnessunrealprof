@@ -3,14 +3,14 @@ import copy
 import json
 import uuid
 
-from ..observability import redact
-from ..control import signature
-from .policy import before_call
-from .catalog import native_catalog
+from ..diagnostics.observability import redact
+from ..security import signature
 
 
 class ToolRegistry:
-    def __init__(self, native, external=None):
+    def __init__(self, native, external=None, *, discover=None, authorize=None):
+        self.discover_native = discover
+        self.authorize = authorize
         self.allowed = None
         self.native = native
         self.external = external
@@ -31,7 +31,7 @@ class ToolRegistry:
                 self.observations.append(dict(event['result'], historical=True))
 
     def discover(self, agent, task, capabilities, actions, read_only):
-        catalog, schemas = native_catalog(agent, task, capabilities, actions, read_only)
+        catalog, schemas = self.discover_native(agent, task, capabilities, actions, read_only)
         names = frozenset(row['name'] for row in catalog)
         if names.intersection(self.catalog) or len(names) != len(catalog):
             raise ValueError('Ambiguous tool registration')
@@ -70,7 +70,9 @@ class ToolRegistry:
         if signature(command) in self.confirmed:
             raise ValueError('Operator already confirmed this external action')
         document = dict(run_id=uuid.uuid4().hex, commands=[command])
-        before_call(agent, document, phase)
+        if self.authorize is None:
+            raise ValueError('External calls require an authorization policy')
+        self.authorize(agent, document, phase)
         agent.command_count += 1
         agent._event(dict(kind='external_request', document=document))
         try:

@@ -8,10 +8,10 @@ from unittest.mock import patch
 from test_task_agent import Planner, World, RESEARCH, FINISH, CREATE, act, command
 from test_guidance import response
 from test_recovery import AdaptivePlanner
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.authoring_session import bindings_for
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.blueprint.session import bindings_for
 
 
 BP = '/Game/BP_Sensor'

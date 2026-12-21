@@ -6,10 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from test_runtime_discovery import functions
-from unreal_harness.action_contract import (
+from unreal_harness.unreal.contracts.action_contract import (
     ActionValidationError, CONTRACT_FINGERPRINT, describe_contract, validate_arguments,
 )
-from unreal_harness.compatibility import runtime_catalog, validate_runtime_commands
+from unreal_harness.unreal.contracts.compatibility import runtime_catalog, validate_runtime_commands
 
 
 class WidgetStateTests(unittest.TestCase):

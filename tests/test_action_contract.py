@@ -1,7 +1,7 @@
 import json
 import unittest
 from pathlib import Path
-from unreal_harness.action_contract import ActionValidationError, validate_document
+from unreal_harness.unreal.contracts.action_contract import ActionValidationError, validate_document
 
 ROOT = Path(__file__).resolve().parents[1]
 class ActionContractTests(unittest.TestCase):

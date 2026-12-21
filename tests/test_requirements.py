@@ -1,7 +1,7 @@
 import unittest
 
-from unreal_harness.acceptance import validate_criteria
-from unreal_harness.requirements import persistence_errors, persistence_probes
+from unreal_harness.verification.acceptance import validate_criteria
+from unreal_harness.verification.requirements import persistence_errors, persistence_probes
 
 
 PATH = '/Game/Examples/BP_Test.BP_Test'

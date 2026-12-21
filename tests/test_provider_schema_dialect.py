@@ -5,9 +5,9 @@ import io
 from urllib.error import HTTPError
 from unittest.mock import patch
 
-from unreal_harness.action_contract import ActionValidationError, check
-from unreal_harness.provider_contract import provider_schema
-from unreal_harness.providers import OpenAICompatiblePlanner
+from unreal_harness.unreal.contracts.action_contract import ActionValidationError, check
+from unreal_harness.providers.dialect import provider_schema
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 
 
 class ProviderSchemaDialectTests(unittest.TestCase):

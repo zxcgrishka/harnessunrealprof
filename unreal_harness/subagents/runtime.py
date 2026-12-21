@@ -8,12 +8,11 @@ def stage_executor(parent, role, model):
         raise ValueError('Nested stage delegation is disabled')
     if role not in {'inspect', 'author', 'play'}:
         raise ValueError('Unknown stage role')
-    from ..model_routing import worker
-    from ..task_agent import TaskAgent
+    from ..providers.routing import worker
     planner = worker(parent.planner, model)
     if hasattr(planner, 'profile'):
         planner.profile = dict(planner.profile, worker_models=None)
-    child = TaskAgent(parent.transport, planner,
+    child = type(parent)(parent.transport, planner,
                       max_steps=parent.initial_steps,
                       max_commands=None if parent.adaptive_commands else parent.initial_commands,
                       task_timeout=parent.task_timeout, hooks=parent.configured_hooks,

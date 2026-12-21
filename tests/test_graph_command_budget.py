@@ -2,8 +2,8 @@ import unittest
 from unittest.mock import Mock
 
 from test_task_agent import Planner, World, command
-from unreal_harness.model_profile import DEFAULTS, profile
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.providers.profile import DEFAULTS, profile
+from unreal_harness.session.agent import TaskAgent
 
 
 class GraphCommandBudgetTests(unittest.TestCase):

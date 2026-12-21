@@ -1,6 +1,6 @@
 import threading
 import unittest
-from unreal_harness.delegation import TeamSession, model_snapshot_reviewer
+from unreal_harness.subagents import TeamSession, model_snapshot_reviewer
 
 
 class TeamLifecycleTests(unittest.TestCase):
@@ -39,7 +39,7 @@ class TeamLifecycleTests(unittest.TestCase):
         self.assertFalse(session.dispatch('wait', worker_id='a')['success'])
 
     def test_agent_dispatches_worker_steps_and_still_reviews_writes(self):
-        from unreal_harness.task_agent import TaskAgent
+        from unreal_harness.session.agent import TaskAgent
         from test_task_agent import Planner, World, RESEARCH, CREATE, FINISH
         reviews = []
         def review(task, snapshot, assignment):

@@ -6,7 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.action_contract import ACTION_METADATA
+from unreal_harness.unreal.contracts.action_contract import ACTION_METADATA
 
 
 def validate_reports(reports):

@@ -25,7 +25,7 @@ class SmokeWorkflowTests(unittest.TestCase):
                     expected_entries = [] if package is None else [{"Name": "UnrealCodexGraph", "Enabled": True}]
                     self.assertEqual(graph_entries, expected_entries)
                     contract = project.parent / "Content/Python/action_contract.py"
-                    self.assertEqual(contract.read_bytes(), (REPO_ROOT / "unreal_harness/action_contract.py").read_bytes())
+                    self.assertEqual(contract.read_bytes(), (REPO_ROOT / "unreal_harness/unreal/contracts/action_contract.py").read_bytes())
                     self.assertEqual((project.parent / "Plugins/UnrealCodexGraph/UnrealCodexGraph.uplugin").is_file(), bool(package))
 
     def test_material_reopen_rejects_lost_parameter_values(self):

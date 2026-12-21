@@ -40,7 +40,7 @@ class SessionCompactor:
 
 def knowledge_scope(project, capabilities):
     """Only share historical hints inside a known checkout and Editor world."""
-    from ..task_store import project_root
+    from ..session.paths import project_root
     root = project_root(project)
     world = capabilities.get('editor_world')
     process = capabilities.get('editor_process')

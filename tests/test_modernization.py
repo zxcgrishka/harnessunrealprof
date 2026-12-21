@@ -8,17 +8,17 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from unreal_harness.action_contract import describe_contract, is_mutating, validate_document
-from unreal_harness.agent import AgentRun
-from unreal_harness.fast_path import Recipe, coverage_errors
-from unreal_harness.interactive import load_settings, save_settings
-from unreal_harness.model_profile import profile
-from unreal_harness.model_response import final_object, ResponseError
-from unreal_harness.observability import project_observation, redact
+from unreal_harness.unreal.contracts.action_contract import describe_contract, is_mutating, validate_document
+from unreal_harness.execution.single_pass import AgentRun
+from unreal_harness.unreal.recipes import Recipe, coverage_errors
+from unreal_harness.session.interactive import load_settings, save_settings
+from unreal_harness.providers.profile import profile
+from unreal_harness.providers.response import final_object, ResponseError
+from unreal_harness.diagnostics.observability import project_observation, redact
 from unreal_harness.policy import authorize, read_catalog, infer_read_only
-from unreal_harness.protocol import step_schema, validate_step
-from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError, command_schema, wire_schema, model_info, preparation_schemas
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.unreal.protocol import step_schema, validate_step
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, ProviderError, command_schema, wire_schema, model_info, preparation_schemas
+from unreal_harness.session.agent import TaskAgent
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA, command
 
 
@@ -262,7 +262,7 @@ class ModernizationTests(unittest.TestCase):
         self.assertEqual(projected['selected_indices'][0], 99)
 
     def test_source_binding_preserves_unreal_subobject_paths_and_unicode_labels(self):
-        from unreal_harness.fast_path import literal_paths
+        from unreal_harness.unreal.recipes import literal_paths
         path = '/Game/Maps/Test.Test:PersistentLevel.Light_0'
         self.assertEqual(literal_paths('Read Intensity on ' + path), {path})
         recipe = Recipe({'operation': 'object_read', 'arguments': {'object': path, 'properties': ['Intensity']}}, 'Read Intensity on ' + path, {'object.inspect'}, True)
@@ -270,7 +270,7 @@ class ModernizationTests(unittest.TestCase):
         self.assertTrue(coverage_errors('Создай два объекта «Сфера А» и «Сфера Б»', CRITERIA))
 
     def test_null_property_read_is_verified_as_present_not_non_null(self):
-        from unreal_harness.acceptance import evaluate_criteria, validate_criteria
+        from unreal_harness.verification.acceptance import evaluate_criteria, validate_criteria
         recipe = Recipe({'operation': 'object_read', 'arguments': {'object': '/Game/Data/Object', 'properties': ['Nullable']}}, 'Read Nullable on /Game/Data/Object', {'object.inspect'})
         validate_criteria(recipe.criteria, {'object.inspect'})
         probe = recipe.criteria[0]['command']
@@ -283,7 +283,7 @@ class ModernizationTests(unittest.TestCase):
         body = {'models': [{'key': 'bonsai', 'max_context_length': 262144, 'quantization': {'name': 'TEST'},
                             'loaded_instances': [{'id': 'bonsai', 'config': {'context_length': 8192}}]}]}
         stream = BytesIO(json.dumps(body).encode())
-        with patch('unreal_harness.providers.urlopen', return_value=stream) as request:
+        with patch('unreal_harness.providers.transport.urlopen', return_value=stream) as request:
             info = model_info(endpoint='http://localhost:1234/v1', model='bonsai')
         self.assertEqual(info['advertised_context'], 262144)
         self.assertEqual(info['server_context'], 8192)
@@ -307,7 +307,7 @@ class ModernizationTests(unittest.TestCase):
                 now[0] += 0.3
                 return b' '
         planner = OpenAICompatiblePlanner(model='timeout-fixture', timeout=0.5, profile={'probe_schema': False})
-        with patch('unreal_harness.providers.time.monotonic', side_effect=lambda: now[0]), patch('unreal_harness.providers.urlopen', return_value=SlowChunks()), self.assertRaises(TimeoutError):
+        with patch('unreal_harness.unreal.planner.time.monotonic', side_effect=lambda: now[0]), patch('unreal_harness.providers.transport.urlopen', return_value=SlowChunks()), self.assertRaises(TimeoutError):
             planner._request({'messages': []}, {})
         self.assertLess(now[0], 1)
 
@@ -316,7 +316,7 @@ class ModernizationTests(unittest.TestCase):
         planner.api_key = 'secret-value'
         events = []
         planner.trace_callback = events.append
-        with patch('unreal_harness.providers.urlopen', return_value=BytesIO(json.dumps(response({'reason': 'secret-value'})).encode())):
+        with patch('unreal_harness.providers.transport.urlopen', return_value=BytesIO(json.dumps(response({'reason': 'secret-value'})).encode())):
             planner._request({'messages': []}, {})
         self.assertEqual(events[0]['kind'], 'debug_raw_response')
         self.assertNotIn('secret-value', events[0]['raw'])
@@ -334,7 +334,7 @@ class ModernizationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'settings.json'
             settings = {'model_profile': profile({'max_mutations': 1, 'debug_raw': True}), 'api_key': 'private'}
-            with patch('unreal_harness.interactive.config_path', return_value=path):
+            with patch('unreal_harness.session.interactive.config_path', return_value=path):
                 save_settings(settings)
                 self.assertEqual(load_settings()['model_profile'], settings['model_profile'])
             self.assertNotIn('private', path.read_text())
@@ -379,7 +379,7 @@ class ModernizationTests(unittest.TestCase):
             Recipe(bad, task + ', Metallic=1', available)
 
     def test_read_only_intent_schema_does_not_offer_any_write_recipe(self):
-        from unreal_harness.fast_path import intent_schema, fast_eligible
+        from unreal_harness.unreal.recipes import intent_schema, fast_eligible
         variants = intent_schema('Read Intensity on /Game/Map.Light', read_only=True)['oneOf']
         self.assertEqual({v['properties']['operation']['const'] for v in variants}, {'object_read', 'material_read', 'fallback'})
         self.assertFalse(fast_eligible('Create two actors Sphere_A and Sphere_B'))
@@ -439,7 +439,7 @@ class ModernizationTests(unittest.TestCase):
             self.assertEqual(select.call_count, 1)
 
     def test_recorded_bonsai_projection_preserves_every_expected_constraint(self):
-        from unreal_harness.comparisons import normalize_projections, validate_comparison_type
+        from unreal_harness.verification.predicates import normalize_projections, validate_comparison_type
         criterion = {'id': 'actor', 'command': command('level.inspect', {}, 'read'),
                      'path': 'actors.0.label', 'operator': 'equals',
                      'value': {'label': 'Sphere_A', 'class': '/Script/Engine.Actor'}}
@@ -459,7 +459,7 @@ class ModernizationTests(unittest.TestCase):
             validate_comparison_type(criterion)
 
     def test_criterion_result_types_reject_impossible_fields_and_comparisons(self):
-        from unreal_harness.comparisons import validate_comparison_type
+        from unreal_harness.verification.predicates import validate_comparison_type
         criterion = {'command': command('level.inspect', {}, 'read'),
                      'path': 'actors.0.label', 'operator': 'gte', 'value': 2}
         with self.assertRaisesRegex(ValueError, 'numeric result'):
@@ -471,7 +471,7 @@ class ModernizationTests(unittest.TestCase):
         validate_comparison_type(criterion)
 
     def test_two_labels_cannot_be_frozen_as_the_same_actor_index(self):
-        from unreal_harness.comparisons import comparison_conflicts
+        from unreal_harness.verification.predicates import comparison_conflicts
         first = {'id': 'a', 'command': command('level.inspect', {'limit': 10}),
                  'path': 'actors.0', 'operator': 'equals',
                  'value': {'label': 'Sphere_A', 'class': '/Script/Engine.Actor'}}

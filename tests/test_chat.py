@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from unreal_harness.cli import main, make_parser
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.session.agent import TaskAgent
 from test_task_agent import Planner, World, RESEARCH, CREATE, FINISH
 
 

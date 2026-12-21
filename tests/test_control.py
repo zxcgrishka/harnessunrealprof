@@ -5,14 +5,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.control import (signature, command_key, derive_state, registry_check,
-                                   capability_view, resolve_selection, strategy_key)
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.guidance import tool_help
-from unreal_harness.providers import OpenAICompatiblePlanner, PlanningFailure
-from unreal_harness.recovery import RecoveryStopped
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task
+from unreal_harness.security.identity import signature
+from unreal_harness.unreal.contracts.identity import command_key
+from unreal_harness.session.projection import derive_state, strategy_key
+from unreal_harness.unreal.contracts.catalog import registry_check, capability_view, resolve_selection
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.guidance import tool_help
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, PlanningFailure
+from unreal_harness.recovery.strategies import RecoveryStopped
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA, act
 from test_recovery import AdaptivePlanner
 

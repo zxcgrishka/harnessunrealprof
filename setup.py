@@ -10,7 +10,7 @@ class BuildPy(build_py):
     def run(self):
         super().run()
         root = Path(__file__).resolve().parent
-        sources = [root / "scripts/install.py", root / "unreal_harness/action_contract.py"]
+        sources = [root / "scripts/install.py", root / "unreal_harness/unreal/contracts/action_contract.py"]
         for folder in ("templates/unreal-project/Content/Python", "templates/unreal-project/Plugins/UnrealCodexGraph", ".agents/skills/unreal-game-builder"):
             sources += sorted(path for path in (root / folder).rglob("*") if path.is_file() and
                               path.suffix in {".py", ".json", ".uplugin", ".cs", ".h", ".cpp", ".ini", ".md", ".yaml"})

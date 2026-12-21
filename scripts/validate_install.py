@@ -151,8 +151,8 @@ def validate(root):
     if executor_path.is_file() and schema_path.is_file():
         try:
             handler_actions = action_handlers_from_python(executor_path)
-            distribution = Path(__file__).resolve().parents[1] / "unreal_harness/action_contract.py"
-            runtime_source = distribution.parent.parent / "templates/unreal-project/Content/Python"
+            distribution = Path(__file__).resolve().parents[1] / "unreal_harness/unreal/contracts/action_contract.py"
+            runtime_source = Path(__file__).resolve().parents[1] / "templates/unreal-project/Content/Python"
             for filename in ("execute_actions.py", "backend_registry.py", "mcp_proxy.py", "init_unreal.py"):
                 installed_runtime = root / "Content/Python" / filename
                 if installed_runtime.is_file() and installed_runtime.read_text(encoding="utf-8-sig") != (runtime_source / filename).read_text(encoding="utf-8-sig"):

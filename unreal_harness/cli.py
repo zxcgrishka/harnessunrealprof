@@ -9,16 +9,18 @@ import math
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from .agent import AgentRun
-from .task_agent import TaskAgent
-from .model_profile import DEFAULTS as PROFILE_DEFAULTS
-from .permissions import MODES
-from .observability import redact
+from .execution.single_pass import AgentRun
+from .session.agent import TaskAgent
+from .diagnostics.formatting import _human_summary, _proposal_text
+from .config import PROFILE_DEFAULTS, apply_profile
+from .security.permissions import MODES
+from .diagnostics.observability import redact
 from .hooks import Hooks
-from .task_store import list_tasks, load_task
+from .session.store import list_tasks, load_task
 from .execution import FileExecutionTransport
-from .providers import OpenAICompatiblePlanner, ProviderError, list_models
-from .health import diagnose, summarize, inspect_project
+from .unreal.planner import OpenAICompatiblePlanner
+from .providers import ProviderError, list_models
+from .diagnostics.health import diagnose, summarize, inspect_project
 
 def _json_value(value: str) -> Any:
     try:
@@ -109,7 +111,8 @@ def _common(parser: argparse.ArgumentParser) -> None:
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m unreal_harness", description="Submit deterministic Unreal harness actions")
     sub = parser.add_subparsers(dest="command", required=True)
-    from . import experiment_workspace, wasm_tools
+    from .execution import experiment_workspace
+    from .tools import wasm as wasm_tools
     experiment_workspace.register(sub)
     wasm_tools.register(sub)
     p = sub.add_parser("start", help="Open guided interactive CLI with saved settings")
@@ -227,17 +230,6 @@ def _confirm_high_risk(summary: dict[str, Any]) -> bool:
         return False
 
 
-def _proposal_text(proposal):
-    lines = ["Пакет " + proposal["batch_id"][:12]]
-    if proposal.get("auto_save"):
-        lines.append("Автосохранение включено для изменённых пакетов.")
-    for command in proposal["commands"]:
-        prefix = "Изменение" if command["id"] in proposal["write_ids"] else "Чтение"
-        lines.append(prefix + " · " + json.dumps(command, ensure_ascii=False))
-    lines.extend("Проверка · " + c["description"] for c in proposal["criteria"])
-    return "\n".join(lines)
-
-
 def _confirm_dirty_package(path):
     print(f"До начала задачи в {path} уже были несохранённые изменения.", file=sys.stderr)
     try:
@@ -255,85 +247,10 @@ def _confirm_batch(proposal):
         return False
 
 
-def _human_summary(result: dict[str, Any]) -> str:
-    runtime = result.get("result", result)
-    lines = []
-    if result.get("question"):
-        lines.append(result["question"])
-        lines.append("Ответить: /answer " + result["task_id"] + " ВАШ ОТВЕТ")
-    elif result.get("phase") == "paused":
-        lines.append("Задача приостановлена. Продолжить: /resume " + result["task_id"])
-    elif result.get("proposal"):
-        lines.append("Ожидает подтверждения." if result["phase"] == "approval_required" else "Пакет отклонён.")
-        lines.append(_proposal_text(result["proposal"]))
-        lines.append("Для повторного осмотра и согласования используйте /resume " + result["task_id"])
-    elif result.get("success"):
-        lines.append("Preview ready; no mutation executed." if result.get("phase") == "preview" else "Success: Unreal state read." if result.get("read_only") else
-                     "Success: execution and read-back completed." if result.get("phase") == "verify" else "Success: execution completed.")
-        if result.get("phase") == "preview":
-            lines.append(json.dumps(result.get("document", result.get("plan")), ensure_ascii=False, indent=2))
-    else:
-        lines.append("Failed during {}.".format(result.get("phase", "execution")))
-        error = result.get("error")
-        if not error:
-            failed = next((c for c in runtime.get("commands", []) if not c.get("success", True)), None)
-            if failed:
-                error = "{} ({}): {}".format(failed.get("id"), failed.get("action"), failed.get("error"))
-            elif runtime.get("errors"):
-                error = runtime["errors"][0].get("message")
-        if error:
-            lines.append(str(error))
-        for check in result.get("latest_acceptance", []):
-            if not check.get("success") and check.get("error"):
-                lines.append(check["error"])
-                failed_step = check.get("failed_step")
-                if failed_step:
-                    expected = failed_step.get("expected", failed_step.get("minimum"))
-                    threshold = {"gte": "at least ", "lte": "at most "}.get(failed_step.get("operator"), "")
-                    lines.append("Observed {}. Expected {}{}.".format(
-                        json.dumps(failed_step.get("actual"), ensure_ascii=False),
-                        threshold,
-                        json.dumps(expected, ensure_ascii=False)))
-        if result.get("execution_succeeded"):
-            lines.append("Changes executed, but verification is incomplete or failed.")
-    for command in runtime.get("commands", []):
-        if not command.get("success") or command.get("skipped"):
-            continue
-        data = command.get("data", {})
-        if result.get("read_only"):
-            lines.append(str(command.get("action", "Read result")) + ":\n" + json.dumps(data, ensure_ascii=False, indent=2))
-            continue
-        path = data.get("asset_path", data.get("path"))
-        if path:
-            lines.append("{}: {}".format(command["action"], path))
-        if "total" in data:
-            lines.append("{}: {} found{}".format(command["action"], data["total"], " (output truncated)" if data.get("truncated") else ""))
-        actors = data.get("actors", [])
-        shown = actors if result.get("success") else actors[:10]
-        for actor in shown:
-            lines.append("{}: location {}".format(actor.get("label", actor.get("name")), actor.get("location")))
-        if len(shown) < len(actors):
-            lines.append("… {} more actors; full observations are in the task audit.".format(len(actors) - len(shown)))
-    if result.get("task_id"):
-        lines.append("Task ID: " + result["task_id"])
-    changed = result.get("changed_objects", runtime.get("changed_objects", []))
-    if changed:
-        lines.append("Changed objects: " + ", ".join(changed))
-        if not result.get("success"):
-            lines.append("Review these objects before retrying.")
-    if result.get("audit_path", runtime.get("audit_path")):
-        lines.append("Audit: " + result.get("audit_path", runtime.get("audit_path")))
-    if result.get("diagnostics_path"):
-        lines.append("Диагностика: " + result["diagnostics_path"])
-    for item in result.get("acceptance", []):
-        lines.append("{}: {}".format("PASS" if item["success"] else "FAIL", item["description"]))
-    return "\n".join(lines)
-
-
 def _chat(args, agent, verification):
-    from .prompt_plan import run_prompt, resume_prompt
-    from .task_history import format_tasks, show_task, resolve_task_id
-    from .session_control import request_pause
+    from .planning.prompt_plan import run_prompt, resume_prompt
+    from .session.history import format_tasks, show_task, resolve_task_id
+    from .session.control import request_pause
     session = args.session
     mode = "read-only" if args.read_only else args.permissions
     help_text = ("/tasks · /show [ID] · /continue ID · /new · /plan TASK · /permissions [MODE] · "
@@ -363,7 +280,7 @@ def _chat(args, agent, verification):
                 print(show_task(args.project, value or session))
                 continue
             if session and not task.startswith('/'):
-                from .conversation import route
+                from .session.conversation import route
                 turn = route(args.project, session, task, mode)
                 if turn.intent == 'answer':
                     print(turn.message)
@@ -454,39 +371,22 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
          result_callback=None, progress_callback=None, result_formatter=None, auto_save=False) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments or arguments[0] == "start":
-        from .interactive import launch
+        from .session.interactive import launch
         if transport_factory is FileExecutionTransport:
-            return launch(arguments[1:])
+            return launch(arguments[1:], cli_main=main, refresh=True)
         return launch(arguments[1:] if arguments else [], cli_main=lambda values, **kwargs: main(values, transport_factory=transport_factory, **kwargs))
     parser = make_parser()
     try:
         args = parser.parse_args(arguments)
         if args.command == 'tool':
-            from .wasm_tools import dispatch
+            from .tools.wasm import dispatch
             return dispatch(args)
         if args.command == 'experiment':
-            from .experiment_workspace import dispatch
+            from .execution.experiment_workspace import dispatch
             return dispatch(args)
-        if args.command in {'ask', 'resume', 'chat'} and args.model_profile is not None:
-            from .model_profile import profile as validate_profile
-            raw_profile = args.model_profile
-            configured = validate_profile(raw_profile)
-            explicit = {word.split('=', 1)[0] for word in arguments if word.startswith('--')}
-            for key, flag, attribute in [('max_steps', '--max-steps', 'max_steps'),
-                                          ('task_timeout', '--task-timeout', 'task_timeout'), ('unreal_timeout', '--timeout', 'timeout')]:
-                if key in raw_profile and flag not in explicit:
-                    setattr(args, attribute, configured[key])
-            if '--max-commands' not in explicit and configured['max_commands_mode'] == 'fixed':
-                args.max_commands = configured['max_commands']
-            args.model_profile = dict(raw_profile)
-            for key, flag, value in [('timeout', '--llm-timeout', args.llm_timeout), ('max_corrections', '--max-corrections', args.max_corrections)]:
-                if flag in explicit:
-                    args.model_profile[key] = value
-        if args.command in {'ask', 'resume', 'chat'} and any(
-                arg.split('=', 1)[0] == '--max-steps' for arg in arguments):
-            args.model_profile = dict(args.model_profile or {}, progress_step_cap=args.max_steps)
+        apply_profile(args, arguments)
         if args.command == "pause":
-            from .session_control import request_pause
+            from .session.control import request_pause
             print(json.dumps(request_pause(args.project, args.task_id)))
             return 0
         if args.command == "models":
@@ -503,12 +403,12 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.command == "diagnose":
-            from .diagnostics import diagnose_task
+            from .diagnostics.replay import diagnose_task
             print(json.dumps(diagnose_task(args.project, args.task_id), ensure_ascii=False, indent=2))
             return 0
         if args.command == "memory":
-            from .memory import ProjectMemory
-            from .task_store import import_checkpoints
+            from .memory.store import ProjectMemory
+            from .session.store import import_checkpoints
             memory = ProjectMemory(args.project)
             imported = import_checkpoints(args.project, memory) if args.import_checkpoints else None
             if args.events and not args.task_id:
@@ -536,7 +436,7 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             if args.command == "ask" and args.single_pass and args.session:
                 raise ValueError("--session requires the task agent")
             if args.command == 'ask' and args.session and not args.verify_json:
-                from .conversation import route
+                from .session.conversation import route
                 turn = route(args.project, args.session, args.task, 'read-only' if args.read_only else args.permissions)
                 if turn.intent == 'answer':
                     reply = dict(success=True, phase='conversation', task_id=turn.task_id, message=turn.message)
@@ -556,7 +456,7 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             planner = OpenAICompatiblePlanner(endpoint=args.endpoint, model=args.model, api_key=args.api_key, timeout=args.llm_timeout, max_corrections=args.max_corrections, profile=args.model_profile)
             planner.disable_skills = args.no_skills
             if args.observation_tool:
-                from .observation_tools import ToolSet
+                from .tools.observations import ToolSet
                 if args.single_pass:
                     raise ValueError('Observation tools require task mode')
                 planner.observation_tools = ToolSet(args.observation_tool)
@@ -568,22 +468,22 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
             elif progress_callback is None and not args.json:
                 def progress_callback(event):
                     if event["kind"] in {"prompt_plan", "prompt_progress"}:
-                        from .interactive import show_progress
+                        from .session.interactive import show_progress
                         show_progress(event)
             approve = _confirm_batch if not (args.json or args.jsonl) and sys.stdin.isatty() else None
             if getattr(args, "approve_batch", None) is not None:
-                from .permissions import approve_once
+                from .security.permissions import approve_once
                 if args.permissions not in {"auto", "review"}:
                     raise ValueError("--approve-batch requires review permissions")
                 args.permissions = "review"
                 approve = approve_once(load_task(project, args.task_id), args.approve_batch)
-            from .project_instructions import load_authority
+            from .instructions import load_authority
             authority = load_authority(args.authority_json) if args.authority_json else None
             policy_options = dict(system_policy=args.system_policy, scopes=args.instruction_scope, authority=authority)
             if args.team_json is not None:
                 if args.single_pass or not isinstance(args.team_json, list) or not 1 <= len(args.team_json) <= 4:
                     raise ValueError("--team-json requires 1..4 assignments in task mode")
-                from .delegation import model_snapshot_reviewer
+                from .subagents import model_snapshot_reviewer
                 def worker():
                     reviewer = OpenAICompatiblePlanner(endpoint=planner.endpoint, model=planner.model,
                         api_key=None if planner.profile.get("oauth_account") else planner.api_key, timeout=planner.timeout, profile=dict(planner.profile))
@@ -599,7 +499,7 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
                         max_steps=args.max_steps, max_commands=args.max_commands, task_timeout=args.task_timeout,
                         hooks=hooks, progress_callback=progress_callback, auto_save=auto_save,
                         acknowledge_dirty=_confirm_dirty_package if approve is _confirm_batch else None)
-                from .prompt_plan import run_prompt, resume_prompt
+                from .planning.prompt_plan import run_prompt, resume_prompt
                 if args.command == "chat":
                     return _chat(args, agent, verification)
                 if args.command == "resume":
@@ -637,12 +537,12 @@ def main(argv: Sequence[str] | None = None, *, transport_factory: Callable[..., 
         else:
             document = build_document(args)
             if args.command == 'set-property':
-                from .requirements import guard_writes
+                from .verification.requirements import guard_writes
                 read = transport.submit({'commands': [{'id': 'identity', 'action': 'level.inspect',
                                                         'arguments': {'actor_label': args.actor_label}}]})
                 guard_writes('set-property', document['commands'], [{'result': read}])
             if args.command == 'run-json':
-                from .action_contract import expand_document_recipes
+                from .unreal.contracts.action_contract import expand_document_recipes
                 if any(c.get('action') == 'level.delete_actor' for c in expand_document_recipes(document)[0]['commands']):
                     raise ValueError('Use delete-actor for an explicit target confirmation')
             result = transport.submit(document, timeout=args.timeout)

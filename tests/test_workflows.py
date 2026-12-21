@@ -7,14 +7,14 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import test_executor_contract as executor_tests
-from unreal_harness.action_contract import describe_contract, validate_document, DISCOVERY, check
-from unreal_harness.control import resolve_selection
-from unreal_harness.guidance import resolve_known_help, workflow_guidance, tool_help
+from unreal_harness.unreal.contracts.action_contract import describe_contract, validate_document, DISCOVERY, check
+from unreal_harness.unreal.contracts.catalog import resolve_selection
+from unreal_harness.unreal.guidance import resolve_known_help, workflow_guidance, tool_help
 from unreal_harness.policy import read_catalog
-from unreal_harness.providers import OpenAICompatiblePlanner, PlanningFailure, command_schema, wire_schema, preparation_schemas
-from unreal_harness.protocol import criteria_errors
-from unreal_harness.comparisons import normalize_projections
-from unreal_harness.verification import build_verification, evaluate_verification
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, PlanningFailure, command_schema, wire_schema, preparation_schemas
+from unreal_harness.unreal.protocol import criteria_errors
+from unreal_harness.verification.predicates import normalize_projections
+from unreal_harness.verification.checks import build_verification, evaluate_verification
 
 
 class WorkflowTests(unittest.TestCase):

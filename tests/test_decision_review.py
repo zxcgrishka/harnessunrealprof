@@ -1,9 +1,9 @@
 import unittest
 
 from test_task_agent import Planner, World, RESEARCH, CREATE, FINISH, act, command
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.decision_review import missing_authoring_contracts, review_evidence
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.planning.decision_review import missing_authoring_contracts, review_evidence
+from unreal_harness.session.agent import TaskAgent
 
 
 STOP = dict(status='unsupported', reason='No usable authoring action', commands=[])

@@ -7,12 +7,12 @@ from pathlib import Path
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from unreal_harness.execution import FileExecutionTransport, UnrealExecutionError, validate_response
-from unreal_harness.compatibility import validate_runtime
-from unreal_harness.action_contract import CONTRACT_FINGERPRINT, describe_contract
-from unreal_harness.agent import AgentRun
+from unreal_harness.execution.transport import FileExecutionTransport, UnrealExecutionError, validate_response
+from unreal_harness.unreal.contracts.compatibility import validate_runtime
+from unreal_harness.unreal.contracts.action_contract import CONTRACT_FINGERPRINT, describe_contract
+from unreal_harness.execution.single_pass import AgentRun
 from unreal_harness.cli import main
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.session.agent import TaskAgent
 from scripts import install
 from test_task_agent import World, Planner, FINISH, act
 

@@ -1,8 +1,8 @@
 import threading
 import unittest
 
-from unreal_harness.delegation import review_snapshot
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.subagents import review_snapshot
+from unreal_harness.session.agent import TaskAgent
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH
 
 

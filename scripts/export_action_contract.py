@@ -7,8 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.action_contract import CONTRACT_VERSION, describe_contract
-from unreal_harness.control import registry_check
+from unreal_harness.unreal.contracts.action_contract import CONTRACT_VERSION, describe_contract
+from unreal_harness.unreal.contracts.catalog import registry_check
 
 
 def main():

@@ -8,11 +8,11 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from test_prompt_plan import Planner, World
-from unreal_harness import interactive
-from unreal_harness.conversation import intent, route
-from unreal_harness.prompt_plan import advance_plan, run_prompt
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task
+from unreal_harness.session import interactive
+from unreal_harness.session.conversation import intent, route
+from unreal_harness.planning.prompt_plan import advance_plan, run_prompt
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task
 
 
 ACK = 'я проверил, всё нормально, можешь приступать к следующей задаче'

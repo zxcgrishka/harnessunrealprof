@@ -5,12 +5,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_task_agent import CRITERIA, FINISH, RESEARCH, Planner, World, act, command
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.decision_review import continuation_summary, observed_matches
-from unreal_harness.memory import ProjectMemory
-from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.planning.decision_review import continuation_summary, observed_matches
+from unreal_harness.memory.store import ProjectMemory
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, ProviderError
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task
 
 
 class ResumeProgressTests(unittest.TestCase):

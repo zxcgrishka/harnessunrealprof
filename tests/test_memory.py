@@ -8,17 +8,17 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.memory import ProjectMemory, MemoryStoreError, encoded
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task, list_tasks, import_checkpoints
+from unreal_harness.memory.store import ProjectMemory, MemoryStoreError, encoded
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task, list_tasks, import_checkpoints
 from unreal_harness.cli import main
-from unreal_harness.providers import OpenAICompatiblePlanner
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA
 
 
 class MemoryTests(unittest.TestCase):
     def test_incremental_storage_and_final_checkpoint_compatibility(self):
-        from unreal_harness.task_store import save_task
+        from unreal_harness.session.store import save_task
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             memory, state = ProjectMemory(root), self.state(root)
@@ -61,7 +61,7 @@ class MemoryTests(unittest.TestCase):
                                         source_task_id=first['task_id'], source_seq=9)
 
     def test_handoff_rechecks_after_mutation_and_preserves_report_authority(self):
-        from unreal_harness.memory import working_summary
+        from unreal_harness.memory.store import working_summary
         state = self.state(Path('.').resolve())
         state['criteria'] = copy.deepcopy(CRITERIA)
         state['history'] = [{'phase': 'acceptance', 'checks': [{'id': c['id'], 'success': True} for c in CRITERIA]},

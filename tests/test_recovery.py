@@ -6,13 +6,13 @@ from collections import deque
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.diagnostics import diagnose_task, recorded_cases, replay_case
-from unreal_harness.providers import PlanningFailure, OpenAICompatiblePlanner
-from unreal_harness.recovery import revise_probe
-from unreal_harness.protocol import parse_content
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.diagnostics.replay import diagnose_task, recorded_cases, replay_case
+from unreal_harness.unreal.planner import PlanningFailure, OpenAICompatiblePlanner
+from unreal_harness.recovery.strategies import revise_probe
+from unreal_harness.unreal.protocol import parse_content
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA, act
 
 

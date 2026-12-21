@@ -2,9 +2,9 @@ import unittest
 from types import SimpleNamespace
 
 from test_runtime_discovery import functions
-from unreal_harness.action_contract import CONTRACT_FINGERPRINT, validate_arguments
-from unreal_harness.compatibility import runtime_catalog
-from unreal_harness.providers import runtime_interfaces
+from unreal_harness.unreal.contracts.action_contract import CONTRACT_FINGERPRINT, validate_arguments
+from unreal_harness.unreal.contracts.compatibility import runtime_catalog
+from unreal_harness.unreal.planner import runtime_interfaces
 
 
 class EnhancedInputTests(unittest.TestCase):

@@ -5,8 +5,8 @@ from io import BytesIO
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError, compact_observations, recent_observations
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, ProviderError, compact_observations, recent_observations
 
 
 class LandscapeObservationTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class ProviderContractTests(unittest.TestCase):
                           BytesIO(b'{"error":"access check unavailable"}'))
         events = []
         planner.trace_callback = events.append
-        with patch('unreal_harness.providers.time.sleep') as wait, \
+        with patch('unreal_harness.unreal.planner.time.sleep') as wait, \
                 patch.object(planner, '_request', side_effect=[error, {'choices': []}]) as request:
             planner._request_safe({'messages': []}, {})
         self.assertEqual(wait.call_count, 3)
@@ -74,7 +74,7 @@ class ProviderContractTests(unittest.TestCase):
             planner = OpenAICompatiblePlanner(profile={'probe_schema': False}, model='test')
             planner.task_deadline = deadline
             errors = [HTTPError('http://fixture', 503, 'Unavailable', {}, BytesIO(b'busy')) for _ in range(3)]
-            with patch('unreal_harness.providers.time.sleep'), \
+            with patch('unreal_harness.unreal.planner.time.sleep'), \
                     patch.object(planner, '_request', side_effect=errors) as request:
                 with self.assertRaisesRegex(ProviderError, 'HTTP 503'):
                     planner._request_safe({'messages': []}, {})

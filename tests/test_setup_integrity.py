@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from unreal_harness import interactive
+from unreal_harness.session import interactive
 from unreal_harness.cli import make_parser
 
 
@@ -58,7 +58,7 @@ class SetupIntegrityTests(unittest.TestCase):
     def test_status_without_editor_never_publishes_a_request(self):
         settings = {"project": "Test.uproject", "model": "test"}
         with patch.object(interactive, "editor_running", return_value=False), \
-                patch("unreal_harness.health.inspect_project", return_value=(Path("."), [])), \
+                patch("unreal_harness.diagnostics.health.inspect_project", return_value=(Path("."), [])), \
                 patch.object(interactive, "FileExecutionTransport") as transport, \
                 patch.object(interactive, "list_models", return_value=["test"]):
             result = interactive.readiness_report(settings)

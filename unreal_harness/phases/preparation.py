@@ -1,18 +1,18 @@
 import copy
-from ..acceptance import validate_preparation, validate_criteria
-from ..compatibility import validate_runtime_commands
-from ..task_store import project_root
-from ..providers import PlanningFailure
-from ..protocol import observed_actor_classes
-from ..recovery import failure, effective_criteria
+from ..verification.acceptance import validate_preparation, validate_criteria
+from ..unreal.contracts.compatibility import validate_runtime_commands
+from ..session.paths import project_root
+from ..providers.errors import PlanningFailure
+from ..unreal.protocol import observed_actor_classes
+from ..recovery.strategies import failure, effective_criteria
 from ..policy import authorize, missing_explicit_capability, requests_play_verification
-from ..control import command_key
-from ..requirements import requests_save
-from ..control import completed_mutations
-from .. import work_plan
-from ..decision_review import continuation_summary
-from ..tool_memory import restore_tool_memory
-from ..scene_program import SceneRun
+from ..unreal.contracts.identity import command_key
+from ..verification.requirements import requests_save
+from ..unreal.contracts.identity import completed_mutations
+from ..planning import work_plan
+from ..planning.decision_review import continuation_summary
+from ..memory.tool_memory import restore_tool_memory
+from ..unreal.scene.program import SceneRun
 
 
 def bootstrap(agent, task, read_only, turn):
@@ -49,7 +49,7 @@ def bootstrap(agent, task, read_only, turn):
         raise ValueError("Capabilities must advertise a non-empty action list")
     turn.catalog, agent.runtime_schemas = agent.runtime.tools.discover(agent, task, turn.data, actions, read_only)
     turn.available = agent.available_actions = agent.runtime.tools.allowed
-    from ..health import task_readiness
+    from ..diagnostics.health import task_readiness
     if hasattr(agent.transport, "reasoning_session"):
         required = {c["action"] for c in (turn.verify or {}).get("commands", [])}
         if not read_only:
@@ -61,7 +61,7 @@ def bootstrap(agent, task, read_only, turn):
         if not ready["success"]:
             return {"success": False, "phase": "readiness", "readiness": ready, "error": "Task preflight failed"}
         if not read_only:
-            from ..project_instructions import baseline_document
+            from ..instructions import baseline_document
             doc = baseline_document(task, agent.run_authority)
             inventory = agent._submit(doc, "baseline")
             if not inventory.get("success") or not inventory.get("commands"):
@@ -101,7 +101,7 @@ def bootstrap(agent, task, read_only, turn):
         if not agent.resuming and not agent.previous_task:
             agent.planner.prepare_fast_path(task, turn.context)
     if agent.memory:
-        from ..procedures import recall
+        from ..memory.procedures import recall
         import sqlite3
         try:
             agent.procedures = recall(project_root(agent.transport.project_root), task, turn.available)
@@ -129,7 +129,7 @@ def research(agent, task, read_only, turn):
                                                "history": agent._working_history(), "steps_remaining": agent.max_steps - agent.step_count + 1})
         agent._event({"kind": "agent_step", "index": agent.step_count - 1, "step": research})
         if isinstance(research, dict) and research.get('status') == 'unsupported' and not research.get('commands'):
-            from ..goal_execution import strategy
+            from ..planning.goal_execution import strategy
             if strategy(agent, 'research', research.get('reason', ''), available=turn.available) == 'alternative':
                 agent._charge_discovery()
                 continue
@@ -226,10 +226,10 @@ def prepare(agent, task, read_only, turn):
                     return {'success': False, 'phase': 'plan_review', 'error': reason}
                 turn.bounded_plan = revised
             if turn.bounded_plan[0]['action'] == 'blueprint.create':
-                from ..blueprint_plan import blueprint_criteria as compile_criteria
+                from ..unreal.blueprint.plan import blueprint_criteria as compile_criteria
                 agent.criteria_source = 'host_blueprint_plan'
             else:
-                from ..scene_plan import scene_criteria
+                from ..unreal.scene.plan import scene_criteria
                 def compile_criteria(goal, commands):
                     return scene_criteria(goal, commands, history=agent.history, scene_kind=getattr(agent.planner, '_last_scene_kind', None))
                 agent.criteria_source = 'host_scene_plan'
@@ -254,7 +254,7 @@ def prepare(agent, task, read_only, turn):
                 agent._recover(preparation_context, failure(getattr(exc, 'category', 'criteria_protocol'), exc))
                 continue
             validate_preparation(preparation)
-            from ..goal_execution import strategy
+            from ..planning.goal_execution import strategy
             if (preparation['status'] == 'ready' and len(preparation['criteria']) > 1
                     and not getattr(agent.planner, '_fast_recipe', None)
                     and strategy(agent, 'draft', draft=preparation['criteria']) == 'revise'):
@@ -299,7 +299,7 @@ def prepare(agent, task, read_only, turn):
             raise ValueError("The requested Play test is missing from acceptance criteria")
         agent.criteria = copy.deepcopy(criteria)
         agent.criteria_source = 'host_recipe' if getattr(agent.planner, '_fast_recipe', None) is not None else 'model'
-        from ..fast_path import coverage_errors
+        from ..unreal.recipes import coverage_errors
         missing = coverage_errors(task, agent.criteria, agent.history)
         if missing:
             raise ValueError('; '.join(missing))

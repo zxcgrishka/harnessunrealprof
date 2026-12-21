@@ -1,6 +1,6 @@
 import unittest
 
-from unreal_harness.fast_path import Recipe, intent_schema, requested_literal
+from unreal_harness.unreal.recipes import Recipe, intent_schema, requested_literal
 
 
 class MaterialIntentTests(unittest.TestCase):

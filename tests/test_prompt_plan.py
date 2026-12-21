@@ -5,10 +5,10 @@ from collections import deque
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.execution import UnrealExecutionError
-from unreal_harness.prompt_plan import resume_prompt, run_prompt
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.providers import OpenAICompatiblePlanner
+from unreal_harness.execution.transport import UnrealExecutionError
+from unreal_harness.planning.prompt_plan import resume_prompt, run_prompt
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 
 
 def command(action, arguments=None, ident="step"):
@@ -87,7 +87,7 @@ class World:
 
 class PromptPlanTests(unittest.TestCase):
     def test_legacy_plan_uses_saved_root_policy_on_resume(self):
-        from unreal_harness.prompt_plan import stage_read_only
+        from unreal_harness.planning.prompt_plan import stage_read_only
         plan = {"read_only": False, "items": [
             {"title": "Осмотри карту, создай копию. Исходник не изменяй.", "status": "active"}]}
         self.assertFalse(stage_read_only(plan))
@@ -134,7 +134,7 @@ class PromptPlanTests(unittest.TestCase):
             root = Path(directory)
             (root / "Test.uproject").write_text("{}")
             world = MapWorld(root)
-            with patch("unreal_harness.reopen.verify_saved_state", return_value={
+            with patch("unreal_harness.verification.reopen.verify_saved_state", return_value={
                     "success": True, "checks": [], "result": {"commands": []}}) as reopened:
                 result = run_prompt(TaskAgent(world, planner), "Создай игру и сохрани изменения")
             reopened.assert_called_once()

@@ -7,10 +7,10 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from unreal_harness.execution import FileExecutionTransport, UnrealExecutionError
-from unreal_harness.model_response import ResponseError, final_object
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.responses import ResponseStream, interruptible_read, unpack
+from unreal_harness.execution.transport import FileExecutionTransport, UnrealExecutionError
+from unreal_harness.providers.response import ResponseError, final_object
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.providers.responses import ResponseStream, interruptible_read, unpack
 
 
 CALL = {'type': 'function_call', 'id': 'item', 'call_id': 'call42',
@@ -23,7 +23,7 @@ PAYLOAD = {'model': 'test', 'messages': [{'role': 'user', 'content': 'inspect'}]
 class ResponsesTests(unittest.TestCase):
     def test_correlated_response_and_result_delivery(self):
         planner = OpenAICompatiblePlanner(model='test', profile={'api_style': 'responses'})
-        with patch('unreal_harness.providers.urlopen', side_effect=[io.BytesIO(json.dumps(BODY).encode()) for _ in range(2)]) as send:
+        with patch('unreal_harness.providers.transport.urlopen', side_effect=[io.BytesIO(json.dumps(BODY).encode()) for _ in range(2)]) as send:
             self.assertEqual(final_object(planner._request(PAYLOAD, {})), {'commands': []})
             planner._previous_call[1]['execution'] = 'failed'
             planner._request(PAYLOAD, {})
@@ -72,8 +72,8 @@ class ResponsesTests(unittest.TestCase):
     def test_expired_account_refreshes_only_once(self):
         planner = OpenAICompatiblePlanner(model='test', endpoint='https://api.example/v1', profile={'oauth_account': 'work'})
         expired = HTTPError('https://api.example', 401, 'expired', {}, io.BytesIO())
-        with patch('unreal_harness.oauth.account_token', side_effect=['expired', 'new']) as token, \
-                patch('unreal_harness.providers.urlopen', side_effect=[expired, io.BytesIO(b'{}')]) as send:
+        with patch('unreal_harness.providers.oauth.account_token', side_effect=['expired', 'new']) as token, \
+                patch('unreal_harness.providers.transport.urlopen', side_effect=[expired, io.BytesIO(b'{}')]) as send:
             planner._request(PAYLOAD, {})
         self.assertTrue(expired.fp.closed)
         self.assertTrue(token.call_args.kwargs['force_refresh'])
@@ -104,7 +104,7 @@ class ResponsesTests(unittest.TestCase):
             self.assertIsNone(planner._server_window)
 
     def test_pause_while_waiting_for_headers_closes_late_response(self):
-        from unreal_harness.responses import interruptible_open
+        from unreal_harness.providers.responses import interruptible_open
         started, release, closed = threading.Event(), threading.Event(), threading.Event()
         class Late:
             def close(self):

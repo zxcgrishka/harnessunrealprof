@@ -1,6 +1,6 @@
 import unittest
 
-from unreal_harness.spatial_checks import check_geometry
+from unreal_harness.unreal.spatial.checks import check_geometry
 
 
 def cube(label, xyz, scale=(1, 1, 1), yaw=0):

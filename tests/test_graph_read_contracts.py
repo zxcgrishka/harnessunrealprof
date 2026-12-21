@@ -1,8 +1,8 @@
 import unittest
 
-from unreal_harness.action_contract import RESULT_SCHEMAS, check, describe_contract
-from unreal_harness.comparisons import result_field, result_hints
-from unreal_harness.acceptance import validate_criteria
+from unreal_harness.unreal.contracts.action_contract import RESULT_SCHEMAS, check, describe_contract
+from unreal_harness.verification.predicates import result_field, result_hints
+from unreal_harness.verification.acceptance import validate_criteria
 
 
 class GraphReadContractTests(unittest.TestCase):

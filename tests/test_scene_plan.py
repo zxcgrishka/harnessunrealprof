@@ -1,12 +1,12 @@
 import unittest
 
-from unreal_harness.acceptance import evaluate_criteria
-from unreal_harness.scene_plan import scene_criteria
+from unreal_harness.verification.acceptance import evaluate_criteria
+from unreal_harness.unreal.scene.plan import scene_criteria
 
 
 class ScenePlanTests(unittest.TestCase):
     def test_prefix_requires_a_matching_label_and_does_not_relax_exact_names(self):
-        from unreal_harness.fast_path import coverage_errors
+        from unreal_harness.unreal.recipes import coverage_errors
         check = {'command': {'action': 'level.inspect', 'arguments': {'query': 'Aurora_Reactor'}},
                  'path': 'actors', 'operator': 'contains', 'value': {'label': 'Aurora_Reactor_Base'}}
         self.assertEqual(coverage_errors('Присвой префикс Aurora_Reactor', [check]), [])
@@ -101,7 +101,7 @@ class ScenePlanTests(unittest.TestCase):
             scene_criteria('сделай деталь', bad_attach)
 
     def test_review_bounded_plan_enforces_wheel_rotation_and_multipart_structure(self):
-        from unreal_harness.providers import OpenAICompatiblePlanner
+        from unreal_harness.unreal.planner import OpenAICompatiblePlanner
         planner = OpenAICompatiblePlanner(model='test', profile={'probe_schema': False})
         unrotated_wheel = [
             {'id': 'b', 'action': 'level.create_primitive', 'arguments': {'shape': 'cube', 'actor_label': 'Chassis', 'color': [1, 0, 0, 1], 'transform': {'location': [0, 0, 45], 'scale': [4, 1.8, 0.4]}}},

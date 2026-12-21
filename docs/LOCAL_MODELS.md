@@ -71,11 +71,11 @@ TaskAgent и файловом транспорте; число действий 
 
 | Участок | Файлы |
 |---|---|
-| Контракт и общая политика | `unreal_harness/action_contract.py`, `policy.py`, `docs/action-contract.json` |
-| Протокол и сервер | `providers.py`, `protocol.py`, `comparisons.py`, `model_response.py`, `model_profile.py` |
-| Исполнение и проверки | `agent.py`, `task_agent.py`, `execution.py`, `fast_path.py`, `acceptance.py` |
-| Контекст, память, диагностика | `observability.py`, `guidance.py`, `diagnostics.py`, `memory.py` |
-| Пользовательская конфигурация | `interactive.py`, `cli.py` |
+| Контракт и общая политика | `unreal_harness/unreal/contracts/action_contract.py`, `policy.py`, `docs/action-contract.json` |
+| Протокол и сервер | `providers/`, `unreal/planner.py`, `unreal/protocol.py`, `verification/predicates.py` |
+| Исполнение и проверки | `execution/`, `session/agent.py`, `phases/`, `verification/` |
+| Контекст, память, диагностика | `context/`, `unreal/guidance.py`, `diagnostics/`, `memory/` |
+| Пользовательская конфигурация | `session/interactive.py`, `cli.py` |
 | Измерения и регрессии | `tests/test_modernization.py`, существующие protocol/recovery tests, `scripts/benchmark_scenarios.py`, `evaluate_local_inference.py`, `run_agent_evals.py`, `evals/local-model-tasks.json` |
 
 Полный фактический список изменений: `git status --short`. В рабочем дереве

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.session.agent import TaskAgent
 
 
 class PlacementRecoveryTests(unittest.TestCase):

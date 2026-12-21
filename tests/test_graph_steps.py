@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 from test_authoring_session import BP, FLOW, GOAL, GraphWorld
 from test_task_agent import FINISH, RESEARCH, Planner
-from unreal_harness.behavior_ir import inspect_command
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.unreal.blueprint.behavior_ir import inspect_command
+from unreal_harness.session.agent import TaskAgent
 
 
 class GraphStepTests(unittest.TestCase):
@@ -57,7 +57,7 @@ class GraphStepTests(unittest.TestCase):
         agent = TaskAgent(world, planner, max_steps=3)
         repeat = [inspect_command({'blueprint': BP})]
 
-        with patch('unreal_harness.task_agent.graph_batch', return_value=repeat):
+        with patch('unreal_harness.session.agent.graph_batch', return_value=repeat):
             report = agent.run('Initialize sensor')
 
         self.assertFalse(report['success'])

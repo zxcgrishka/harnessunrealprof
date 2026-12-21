@@ -6,10 +6,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.control import resolve_selection
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.contracts.catalog import resolve_selection
 from unreal_harness.policy import read_catalog
-from unreal_harness.providers import OpenAICompatiblePlanner, connection_settings
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, connection_settings
 
 
 def main():

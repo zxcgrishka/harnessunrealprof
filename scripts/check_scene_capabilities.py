@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.execution import FileExecutionTransport
+from unreal_harness.execution.transport import FileExecutionTransport
 
 
 def replace(source, target):
@@ -32,7 +32,7 @@ def update_reloadable_runtime(project):
     backup = project / 'Saved/HarnessRuntimeBackups' / uuid.uuid4().hex
     backup.mkdir(parents=True)
     sources = {'execute_actions.py': ROOT / 'templates/unreal-project/Content/Python/execute_actions.py',
-               'action_contract.py': ROOT / 'unreal_harness/action_contract.py',
+               'action_contract.py': ROOT / 'unreal_harness/unreal/contracts/action_contract.py',
                'actions-schema.md': ROOT / '.agents/skills/unreal-game-builder/references/actions-schema.md'}
     targets = {name: folder / name for name in sources}
     targets['actions-schema.md'] = project / '.agents/skills/unreal-game-builder/references/actions-schema.md'

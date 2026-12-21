@@ -1,8 +1,8 @@
 import copy
 import unittest
 
-from unreal_harness.authoring_session import interrupted_behavior
-from unreal_harness.behavior_ir import compile_behavior
+from unreal_harness.unreal.blueprint.session import interrupted_behavior
+from unreal_harness.unreal.blueprint.behavior_ir import compile_behavior
 
 
 def link(left, out_pin, right, in_pin):

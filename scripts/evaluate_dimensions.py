@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.dimensions import extract_dimensions, validate_dimension_plan, verify_dimensions
+from unreal_harness.unreal.spatial.dimensions import extract_dimensions, validate_dimension_plan, verify_dimensions
 
 
 def evaluate(suite):

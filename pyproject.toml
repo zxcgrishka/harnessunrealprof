@@ -32,3 +32,5 @@ include = ["unreal_harness*"]
 
 [tool.setuptools.package-data]
 unreal_harness = ["_resources.zip"]
+
+"unreal_harness.prompts" = ["*.md"]

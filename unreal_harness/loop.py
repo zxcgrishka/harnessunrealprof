@@ -2,12 +2,17 @@
 import copy
 from contextlib import contextmanager
 
-from . import model_loop, prompt_plan
-from .build_info import HOST_BUILD
+from . import model_loop
+from .planning import prompt_plan
+from .diagnostics.build_info import HOST_BUILD
 from .hooks import HookError
-from .project_instructions import read_instructions
+from .instructions import read_instructions
 from .tools import ToolRegistry
 from .tools.unreal import dispatch
+from .tools.catalog import native_catalog
+from .tools.policy import before_call
+from .phases import UNREAL_WORKFLOW
+from .context.session import planning_context
 
 
 def external_session(args):
@@ -22,8 +27,10 @@ def external_session(args):
 
 
 class Runtime:
-    def __init__(self, external=None):
-        self.tools = ToolRegistry(dispatch, external)
+    def __init__(self, external=None, *, workflow=UNREAL_WORKFLOW):
+        self.workflow = workflow
+        self.context = planning_context
+        self.tools = ToolRegistry(dispatch, external, discover=native_catalog, authorize=before_call)
 
     @contextmanager
     def bind(self, agent):
@@ -78,7 +85,8 @@ class Runtime:
                 if stage.get('automatic_retry') and not agent.resuming and stage.get('retry_checks'):
                     agent.criteria = copy.deepcopy(stage['retry_checks'])
                     agent._event(dict(kind='dependency_changed', evidence=stage['automatic_retry']))
-            agent.report = model_loop.run_model_loop(agent, task, read_only=read_only, verify=verify)
+            agent.report = model_loop.run_model_loop(agent, task, read_only=read_only, verify=verify,
+                                                     workflow=self.workflow)
             if agent.report.get('success') and agent.prompt_plan:
                 try:
                     prompt_plan.verify_stage(agent, agent.report)

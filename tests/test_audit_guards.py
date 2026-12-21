@@ -7,13 +7,13 @@ from unittest.mock import patch
 
 from test_task_agent import World, Planner, CREATE, RESEARCH, FINISH, CRITERIA
 from test_requirements import execution, PATH
-from unreal_harness.agent import AgentRun
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.control import completed_mutations, command_key
-from unreal_harness.providers import connection_settings, OpenAICompatiblePlanner, ProviderError
+from unreal_harness.execution.single_pass import AgentRun
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.contracts.identity import completed_mutations, command_key
+from unreal_harness.unreal.planner import connection_settings, OpenAICompatiblePlanner, ProviderError
 from unreal_harness.policy import infer_read_only
-from unreal_harness.requirements import guard_writes, persistence_errors
-from unreal_harness.work_plan import allow_batch, publish, record_checks
+from unreal_harness.verification.requirements import guard_writes, persistence_errors
+from unreal_harness.planning.work_plan import allow_batch, publish, record_checks
 
 
 class AuditGuards(unittest.TestCase):
@@ -112,7 +112,7 @@ class AuditGuards(unittest.TestCase):
 
     def test_stream_handles_fragmented_utf8_and_requires_complete_response(self):
         import json
-        from unreal_harness.model_response import ChatStream, ResponseError, final_object
+        from unreal_harness.providers.response import ChatStream, ResponseError, final_object
         def event(content, finish=None, ident='id'):
             packet = {"id": ident, "choices": [{"delta": {"content": content}, "finish_reason": finish}]}
             return ('data: ' + json.dumps(packet, ensure_ascii=False) + '\r\n\r\n').encode()
@@ -130,15 +130,15 @@ class AuditGuards(unittest.TestCase):
 
     def test_stream_pause_stops_before_next_chunk(self):
         from io import BytesIO
-        from unreal_harness.session_control import OperatorPause
+        from unreal_harness.session.control import OperatorPause
         planner = OpenAICompatiblePlanner(model='test', profile={'stream': True, 'probe_schema': False})
         planner.check_pause = unittest.mock.Mock(side_effect=[None, OperatorPause()])
-        with patch('unreal_harness.providers.urlopen', return_value=BytesIO(b': ping\n\n')):
+        with patch('unreal_harness.providers.transport.urlopen', return_value=BytesIO(b': ping\n\n')):
             with self.assertRaises(OperatorPause):
                 planner._request({'stream': True}, {})
 
     def test_plan_revision_is_in_approval_signature(self):
-        from unreal_harness.permissions import ApprovalStop, approve_once, review_batch
+        from unreal_harness.security.permissions import ApprovalStop, approve_once, review_batch
         plan = publish(CRITERIA, {'content.create_folder'}, reason='test')
         with self.assertRaises(ApprovalStop) as stop:
             review_batch(CREATE, CRITERIA, 'plan', None, lambda e: None, plan=plan)
@@ -160,7 +160,7 @@ class AuditGuards(unittest.TestCase):
         self.assertEqual(agent.events[item['evidence'][0]]['kind'], 'plan_progress')
 
     def test_content_folder_is_not_an_asset_package(self):
-        from unreal_harness.requirements import persistence_probes
+        from unreal_harness.verification.requirements import persistence_probes
         folder = execution("content.create_folder", {"path": "/Game/Demo"}, {"path": "/Game/Demo"},
                            changed_objects=["/Game/Demo"])
         self.assertEqual(persistence_probes("Create folder and save", [folder]), [])

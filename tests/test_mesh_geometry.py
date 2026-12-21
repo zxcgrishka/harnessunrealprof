@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 
 from test_runtime_discovery import functions
-from unreal_harness.action_contract import validate_arguments
+from unreal_harness.unreal.contracts.action_contract import validate_arguments
 
 
 class MeshGeometryTests(unittest.TestCase):

@@ -48,6 +48,12 @@ def main():
         run([python, "-I", "-c",
              "import unreal_harness; from pathlib import Path; import sys; "
              "assert Path(sys.prefix).resolve() in Path(unreal_harness.__file__).resolve().parents; "
+             "from unreal_harness.model_loop import Workflow; "
+             "from unreal_harness.providers.transport import OpenAITransport; "
+             "assert not any(k.startswith('unreal_harness.unreal.') for k in sys.modules); "
+             "from unreal_harness.prompts import prompt; "
+             "assert prompt('shared', 'harness-guide').strip(); "
+             "assert all(getattr(unreal_harness, k) for k in unreal_harness.__all__); "
              "print(unreal_harness.__file__)"], workspace, env)
         run([console, "--help"], workspace, env)
         for command in ("start", "chat", "ask", "resume", "doctor"):
@@ -64,7 +70,10 @@ def main():
         (runtime / "harness.pending.json").write_text('{"run_id":"fixture"}', encoding="utf-8")
         env["LOCALAPPDATA"] = str(workspace / "local")
         env["XDG_CACHE_HOME"] = str(workspace / "local")
-        run([python, "-I", "-c", "from unreal_harness.project_setup import distribution_root; "
+        run([python, "-I", "-c", "from unreal_harness.unreal.installation import distribution_root; "
+             "from unreal_harness.unreal.contracts import action_contract; from pathlib import Path; "
+             "assert (distribution_root() / 'unreal_harness/unreal/contracts/action_contract.py').read_bytes() "
+             "== Path(action_contract.__file__).read_bytes(); "
              "assert (distribution_root() / 'templates/unreal-project/Plugins/UnrealCodexGraph/UnrealCodexGraph.uplugin').is_file(); "
              "print(distribution_root())"], workspace, env)
         settings = workspace / "config/UnrealHarness/settings.json"

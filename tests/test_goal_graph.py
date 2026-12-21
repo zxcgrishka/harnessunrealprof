@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.goal_graph import initialize, select, defer
+from unreal_harness.planning.goal_graph import initialize, select, defer
 
 
 class GoalGraphTests(unittest.TestCase):

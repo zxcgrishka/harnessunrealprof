@@ -7,10 +7,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.action_contract import ACTION_METADATA, CONTRACT_FINGERPRINT
-from unreal_harness.fast_path import Recipe, command
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.unreal.contracts.action_contract import ACTION_METADATA, CONTRACT_FINGERPRINT
+from unreal_harness.unreal.recipes import Recipe, command
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.session.agent import TaskAgent
 
 
 def scenarios():

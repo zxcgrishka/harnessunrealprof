@@ -3,10 +3,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.visual_evidence import (requires_visual_review, visual_evidence, visual_review_policy,
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.unreal.visual.evidence import (requires_visual_review, visual_evidence, visual_review_policy,
                                            image_sharing_allowed)
-from unreal_harness.model_profile import profile
+from unreal_harness.providers.profile import profile
 
 
 class VisualEvidenceTests(unittest.TestCase):

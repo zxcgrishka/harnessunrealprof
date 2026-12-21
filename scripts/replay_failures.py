@@ -7,8 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.task_store import list_tasks, load_task, project_root
-from unreal_harness.diagnostics import recorded_cases, replay_case
+from unreal_harness.session.store import list_tasks, load_task, project_root
+from unreal_harness.diagnostics.replay import recorded_cases, replay_case
 
 
 def main(argv=None):

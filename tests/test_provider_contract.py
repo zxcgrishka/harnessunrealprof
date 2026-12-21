@@ -2,9 +2,9 @@ import json
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.provider_contract import typed_schema, shared_schema
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.action_contract import describe_contract, check
+from unreal_harness.providers.dialect import typed_schema, shared_schema
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.unreal.contracts.action_contract import describe_contract, check
 
 
 def response(value):
@@ -13,7 +13,7 @@ def response(value):
 
 class ProviderContractTests(unittest.TestCase):
     def test_optional_fields_and_literal_types_are_structural(self):
-        from unreal_harness.provider_contract import has_optional_fields
+        from unreal_harness.providers.dialect import has_optional_fields
         value = {'type': 'array', 'items': {'properties': {'option': {'enum': ['a', 'b']}}}}
         self.assertTrue(has_optional_fields(value))
         self.assertEqual(typed_schema(value)['items']['properties']['option']['type'], 'string')

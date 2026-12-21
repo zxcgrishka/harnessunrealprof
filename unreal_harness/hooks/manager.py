@@ -5,7 +5,7 @@ import json
 import subprocess
 import time
 from pathlib import Path
-from ..permissions import requires_write_permission
+from ..security.permissions import requires_write_permission
 from .types import EVENTS, EVENT_REGISTRY, HookError, canonical_event
 from .config import validate_entries, read_config
 from .approval import _digest, _receipt

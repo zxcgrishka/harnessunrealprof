@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_memory import MemoryTests
-from unreal_harness.memory import ProjectMemory
-from unreal_harness.task_store import save_task, load_task
+from unreal_harness.memory.store import ProjectMemory
+from unreal_harness.session.store import save_task, load_task
 from unreal_harness.context import SessionCompactor
 
 
@@ -20,7 +20,7 @@ class IncrementalMemoryTests(unittest.TestCase):
             state['events'] = [{'kind': 'note', 'data': 'x' * 10000}]
             cursor = {}
             save_task(root, state, cursor=cursor)
-            with patch('unreal_harness.task_store.load_task', side_effect=AssertionError('prefix read')):
+            with patch('unreal_harness.session.store.load_task', side_effect=AssertionError('prefix read')):
                 for index in range(10):
                     state['events'].append({'kind': 'note', 'index': index})
                     save_task(root, state, cursor=cursor)

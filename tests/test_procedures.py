@@ -6,7 +6,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from unreal_harness.procedures import learn, recall
+from unreal_harness.memory.procedures import learn, recall
 
 
 class ProcedureTests(unittest.TestCase):

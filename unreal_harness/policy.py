@@ -1,7 +1,7 @@
 """Shared pre-execution policy for both agent loops and deterministic recipes."""
 import copy
 import re
-from .action_contract import validate_document, expand_document_recipes, is_mutating
+from .unreal.contracts.action_contract import validate_document, expand_document_recipes, is_mutating
 
 
 def missing_explicit_capability(task, available):

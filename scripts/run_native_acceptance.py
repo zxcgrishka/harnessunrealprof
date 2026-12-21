@@ -11,9 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.run_ue_smoke_test import smoke_document
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.execution import FileExecutionTransport
-from unreal_harness.health import inspect_project
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.execution.transport import FileExecutionTransport
+from unreal_harness.diagnostics.health import inspect_project
 from unreal_harness.hooks import Hooks
 
 

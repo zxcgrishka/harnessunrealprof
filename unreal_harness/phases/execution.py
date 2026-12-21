@@ -1,17 +1,18 @@
-from ..action_contract import is_mutating, expand_document_recipes
-from ..recovery import failure, effective_criteria, command_failure, diagnosed_repair
+from ..unreal.contracts.action_contract import is_mutating, expand_document_recipes
+from ..recovery.strategies import failure, effective_criteria, command_failure, diagnosed_repair
 from ..policy import authorize
-from ..control import command_key, signature, semantic_result
-from ..goal_checks import goal_probes
-from ..requirements import persistence_probes, requests_save, new_blueprint_save_checks
-from ..control import completed_mutations
-from .. import work_plan
-from ..requirements import guard_writes
-from ..decision_review import review_evidence
-from ..read_progress import partition_read_commands
-from ..dimensions import dimension_probes
-from ..visual_evidence import visual_evidence
-from ..loop_state import Next
+from ..unreal.contracts.identity import command_key, semantic_result
+from ..security import signature
+from ..verification.goal_checks import goal_probes
+from ..verification.requirements import persistence_probes, requests_save, new_blueprint_save_checks
+from ..unreal.contracts.identity import completed_mutations
+from ..planning import work_plan
+from ..verification.requirements import guard_writes
+from ..planning.decision_review import review_evidence
+from ..recovery.read_progress import partition_read_commands
+from ..unreal.spatial.dimensions import dimension_probes
+from ..unreal.visual.evidence import visual_evidence
+from ..session.loop_state import Next
 
 def execute(agent, task, read_only, turn):
     try:

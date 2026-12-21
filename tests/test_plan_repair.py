@@ -2,8 +2,8 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.requirement_registry import extract_requirements
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.planning.requirement_registry import extract_requirements
 
 
 class PlanRepairTests(unittest.TestCase):

@@ -6,9 +6,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness import interactive
+from unreal_harness.session import interactive
 from unreal_harness.cli import main
-from unreal_harness.model_profile import profile
+from unreal_harness.providers.profile import profile
 
 
 class InteractiveTests(unittest.TestCase):
@@ -18,9 +18,9 @@ class InteractiveTests(unittest.TestCase):
                 patch('importlib.reload') as reload_module:
             interactive._reload_if_changed()
             modules = [call.args[0].__name__ for call in reload_module.call_args_list]
-            for name in ('compatibility', 'comparisons'):
-                self.assertLess(modules.index('unreal_harness.action_contract'), modules.index('unreal_harness.' + name))
-                self.assertLess(modules.index('unreal_harness.' + name), modules.index('unreal_harness.providers'))
+            for name in ('unreal.contracts.compatibility', 'verification.predicates'):
+                self.assertLess(modules.index('unreal_harness.unreal.contracts.action_contract'), modules.index('unreal_harness.' + name))
+                self.assertLess(modules.index('unreal_harness.' + name), modules.index('unreal_harness.unreal.planner'))
             interactive._reload_if_changed()
             self.assertEqual(reload_module.call_count, len(modules))
 
@@ -40,7 +40,7 @@ class InteractiveTests(unittest.TestCase):
     def test_no_arguments_open_interactive_entrypoint(self):
         with patch.object(interactive, "launch", return_value=0) as launch:
             self.assertEqual(main([]), 0)
-            launch.assert_called_once_with([])
+            launch.assert_called_once_with([], cli_main=main, refresh=True)
 
     def test_start_cmd_runs_reload_before_a_task(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -97,7 +97,7 @@ class InteractiveTests(unittest.TestCase):
             root = Path(directory)
             settings = {'project': str(self.project(root)), 'model': 'fixture', 'auto_editor': False}
             calls = []
-            with patch.object(interactive, 'config_path', return_value=root / 'settings.json'), patch.object(interactive, 'load_settings', return_value=settings), patch.object(interactive, 'inspect_project', return_value=(root, [])), patch.object(interactive, 'list_models', return_value=['fixture']), patch('unreal_harness.providers.model_info', return_value={'server_context': 8192}) as info, patch('unreal_harness.providers.OpenAICompatiblePlanner') as planner, patch('builtins.input', side_effect=['/profile max_mutations 1', '/profile max_steps 12', '/model-info', '/probe', 'create folder /Game/T', '/exit']), redirect_stdout(io.StringIO()) as output:
+            with patch.object(interactive, 'config_path', return_value=root / 'settings.json'), patch.object(interactive, 'load_settings', return_value=settings), patch.object(interactive, 'inspect_project', return_value=(root, [])), patch.object(interactive, 'list_models', return_value=['fixture']), patch('unreal_harness.providers.transport.model_info', return_value={'server_context': 8192}) as info, patch('unreal_harness.unreal.planner.OpenAICompatiblePlanner') as planner, patch('builtins.input', side_effect=['/profile max_mutations 1', '/profile max_steps 12', '/model-info', '/probe', 'create folder /Game/T', '/exit']), redirect_stdout(io.StringIO()) as output:
                 planner.return_value.probe_capabilities.return_value = {'schema_constraint_probe': True}
                 interactive.launch(['--no-editor'], cli_main=lambda values, **kwargs: calls.append(values))
             self.assertNotIn('Неизвестная команда', output.getvalue())

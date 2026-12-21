@@ -1,11 +1,11 @@
 """Append-only events and durable session checkpoints."""
 import copy
 import time
-from .task_store import project_root
-from .memory import now
-from .observability import redact
-from .control import derive_state
-from .task_store import save_task
+from .session.paths import project_root
+from .memory.store import now
+from .diagnostics.observability import redact
+from .session.projection import derive_state
+from .session.store import save_task
 
 def record(agent, event):
     if event.get("kind") == "model_request":

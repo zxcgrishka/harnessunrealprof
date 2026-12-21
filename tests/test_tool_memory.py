@@ -2,9 +2,9 @@ import copy
 import json
 import unittest
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.guidance import tool_help
-from unreal_harness.tool_memory import restore_tool_memory, tool_memory_context
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.guidance import tool_help
+from unreal_harness.memory.tool_memory import restore_tool_memory, tool_memory_context
 
 
 class ToolMemoryTests(unittest.TestCase):

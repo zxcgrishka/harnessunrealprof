@@ -3,9 +3,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from unreal_harness.health import task_readiness
-from unreal_harness.task_history import interactive_result
-from unreal_harness.project_instructions import (
+from unreal_harness.diagnostics.health import task_readiness
+from unreal_harness.session.history import interactive_result
+from unreal_harness.instructions import (
     authority_policy,
     validate_write_baseline,
 )
@@ -13,7 +13,7 @@ from unreal_harness.project_instructions import (
 
 class TaskReadinessTests(unittest.TestCase):
     def report(self, planner, checks=()):
-        with patch('unreal_harness.health.inspect_project', return_value=(Path('.'), list(checks))), patch('unreal_harness.health.validate_runtime'):
+        with patch('unreal_harness.diagnostics.health.inspect_project', return_value=(Path('.'), list(checks))), patch('unreal_harness.diagnostics.health.validate_runtime'):
             return task_readiness('.', planner, {'actions': ['level.inspect']}, required_actions=['level.inspect'])
 
     def test_listing_does_not_establish_generation(self):
@@ -50,7 +50,7 @@ class TaskReadinessTests(unittest.TestCase):
                                 {'complete': True, 'dirty_packages': ['/Game/A']})
 
     def test_dirty_aliases_and_unresolved_references_cannot_bypass_baseline(self):
-        from unreal_harness.action_contract import validate_document
+        from unreal_harness.unreal.contracts.action_contract import validate_document
         baseline = {'complete': True, 'dirty_packages': ['/Game/Dirty']}
         for key in ('assets', 'asset_paths', 'packages', 'package_paths'):
             doc = {'commands': [{'id': 'save', 'action': 'asset.save', 'arguments': {key: ['/Game/Dirty.Dirty']}}]}

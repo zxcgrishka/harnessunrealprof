@@ -3,8 +3,8 @@ import unittest
 
 from test_task_agent import World, RESEARCH, FINISH, CREATE, act, command, CRITERIA
 from test_recovery import AdaptivePlanner
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.transitions import finish_transition
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.recovery.transitions import finish_transition
 
 
 class TransitionTests(unittest.TestCase):

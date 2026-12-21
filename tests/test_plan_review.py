@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.scene_plan import scene_criteria
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.scene.plan import scene_criteria
 
 
 class RecordingWorld:
@@ -115,8 +115,8 @@ class PlanReviewTests(unittest.TestCase):
         previous = {'task_id': 'a' * 32, 'task': 'Inspect the level', 'history': [], 'report': {}}
         with tempfile.TemporaryDirectory() as project:
             world.project_root = project
-            with patch('unreal_harness.task_agent.load_task', return_value=previous), \
-                 patch('unreal_harness.task_agent.recover_task', return_value=previous):
+            with patch('unreal_harness.session.agent.load_task', return_value=previous), \
+                 patch('unreal_harness.session.agent.recover_task', return_value=previous):
                 result = TaskAgent(world, planner).run('Place a bridge', session=previous['task_id'])
         self.assertTrue(result['success'], result)
         self.assertEqual(planner.review_bounded_plan.call_count, 2)

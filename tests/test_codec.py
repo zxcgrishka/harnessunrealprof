@@ -1,6 +1,6 @@
 import unittest
 
-from unreal_harness.codec import (
+from unreal_harness.unreal.contracts.codec import (
     CodecError,
     encode,
     require_enum,

@@ -1,8 +1,8 @@
 import copy
 import unittest
 
-from unreal_harness.goal_checks import goal_probes, verify_goal
-from unreal_harness.acceptance import validate_criteria, evaluate_criteria
+from unreal_harness.verification.goal_checks import goal_probes, verify_goal
+from unreal_harness.verification.acceptance import validate_criteria, evaluate_criteria
 
 
 def actor(label, x, extent, z=0):
@@ -52,9 +52,9 @@ class GoalChecks(unittest.TestCase):
             validate_criteria(invalid, {'level.inspect'})
 
     def test_play_boolean_requires_assertion_and_exact_runtime_target(self):
-        from unreal_harness.providers import OpenAICompatiblePlanner
-        from unreal_harness.action_contract import describe_contract
-        from unreal_harness.fast_path import coverage_errors
+        from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+        from unreal_harness.unreal.contracts.action_contract import describe_contract
+        from unreal_harness.unreal.recipes import coverage_errors
         from unittest.mock import patch
         task = "Проверь в PIE свойство can_be_damaged у Pawn со значением true."
         world = {'world': '/Game/Test.Test', 'game_mode': '/Script/Engine.GameMode',

@@ -3,7 +3,7 @@ import copy
 import hashlib
 import json
 import re
-from ..observability import estimate_tokens
+from ..diagnostics.observability import estimate_tokens
 from .fragments import PINNED, PRIORITIES, deduplicate_context
 from .budget import ContextSnapshot, ContextBudgetExceeded, context_limits
 

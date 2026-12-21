@@ -58,7 +58,7 @@ class ExecutorIntegrityTests(unittest.TestCase):
         self.assertEqual(result["commands"][0]["error_code"], "world_conflict")
 
     def test_readback_rejects_wrong_parent_and_finish(self):
-        from unreal_harness.verification import build_verification, evaluate_verification
+        from unreal_harness.verification.checks import build_verification, evaluate_verification
         command = {"id": "make", "action": "level.create_primitive", "arguments": {
             "shape": "cube", "actor_label": "Part", "color": [0.1,0.2,0.3,1],
             "metallic": 0.7, "roughness": 0.4, "attach_to": "Parent"}}

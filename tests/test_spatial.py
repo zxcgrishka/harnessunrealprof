@@ -2,7 +2,7 @@ import copy
 import math
 import unittest
 
-from unreal_harness.spatial import compile_layout, spatial_schema
+from unreal_harness.unreal.spatial.measurements import compile_layout, spatial_schema
 
 
 def group(name='Column', **values):

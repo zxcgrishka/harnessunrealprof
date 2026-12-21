@@ -7,9 +7,9 @@ from io import BytesIO
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from unreal_harness.action_contract import describe_contract, validate_document
-from unreal_harness.acceptance import validate_criteria
-from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError, assign_missing_command_ids, command_schema, compact_observations, wire_schema, recent_observations
+from unreal_harness.unreal.contracts.action_contract import describe_contract, validate_document
+from unreal_harness.verification.acceptance import validate_criteria
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, ProviderError, assign_missing_command_ids, command_schema, compact_observations, wire_schema, recent_observations
 
 
 def response(step):
@@ -30,7 +30,7 @@ class ModelCompatibilityTests(unittest.TestCase):
         self.assertIn('Remembering coordinates', request.call_args.args[0]['messages'][0]['content'])
 
     def test_material_criteria_use_the_same_catalog_as_the_model(self):
-        from unreal_harness import action_contract
+        from unreal_harness.unreal.contracts import action_contract
         catalog = describe_contract(['level.inspect', 'level.create_primitive', 'level.raycast'])
         planner = OpenAICompatiblePlanner(model='test', profile={'probe_schema': False, 'max_corrections': 0})
         stale = copy.deepcopy(action_contract.ACTION_METADATA['level.inspect'])

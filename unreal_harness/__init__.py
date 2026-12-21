@@ -1,24 +1,20 @@
 """Agent-facing interfaces for the Unreal Codex Harness."""
+from importlib import import_module
 
-from .agent import AgentRun
-from .codec import CodecError, encode, require_enum, require_struct, require_typed_reference
-from .execution import FileExecutionTransport, UnrealExecutionError
-from .task_agent import TaskAgent
-from .hooks import Hooks, HookError
-from .memory import ProjectMemory, MemoryStoreError
+# Keep the public SDK available without loading an engine or transport when
+# embedding just the scheduler. No aliases for private implementation modules.
+_PUBLIC = {
+    "AgentRun": ".execution.single_pass", "TaskAgent": ".session.agent",
+    "ProjectMemory": ".memory.store", "MemoryStoreError": ".memory.store",
+    "Hooks": ".hooks", "HookError": ".hooks", "CodecError": ".unreal.contracts.codec",
+    "FileExecutionTransport": ".execution.transport", "UnrealExecutionError": ".execution.transport",
+    **{name: ".unreal.contracts.codec" for name in
+       ("encode", "require_enum", "require_struct", "require_typed_reference")},
+}
+__all__ = list(_PUBLIC)
 
-__all__ = [
-    "AgentRun",
-    "TaskAgent",
-    "ProjectMemory",
-    "MemoryStoreError",
-    "Hooks",
-    "HookError",
-    "CodecError",
-    "FileExecutionTransport",
-    "UnrealExecutionError",
-    "encode",
-    "require_enum",
-    "require_struct",
-    "require_typed_reference",
-]
+
+def __getattr__(name):
+    if name not in _PUBLIC:
+        raise AttributeError(name)
+    return getattr(import_module(_PUBLIC[name], __name__), name)

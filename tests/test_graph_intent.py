@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.fast_path import Recipe, intent_schema
+from unreal_harness.unreal.recipes import Recipe, intent_schema
 
 
 class GraphIntentTests(unittest.TestCase):

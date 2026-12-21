@@ -8,8 +8,8 @@ from unittest.mock import patch
 from test_layer_mcp import SERVER
 from test_prompt_plan import Planner, World, RESEARCH, act
 from unreal_harness.mcp import load
-from unreal_harness.protocol import step_schema, validate_step
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.unreal.protocol import step_schema, validate_step
+from unreal_harness.session.agent import TaskAgent
 from unreal_harness.tools import ToolRegistry
 
 

@@ -2,10 +2,10 @@ import unittest
 from types import SimpleNamespace
 
 from test_runtime_discovery import functions
-from unreal_harness.action_contract import describe_contract, validate_arguments
-from unreal_harness.compatibility import runtime_catalog, validate_runtime_commands
-from unreal_harness.providers import runtime_interfaces
-from unreal_harness.verification import evaluate_verification
+from unreal_harness.unreal.contracts.action_contract import describe_contract, validate_arguments
+from unreal_harness.unreal.contracts.compatibility import runtime_catalog, validate_runtime_commands
+from unreal_harness.unreal.planner import runtime_interfaces
+from unreal_harness.verification.checks import evaluate_verification
 
 
 class CollisionProfileTests(unittest.TestCase):
@@ -63,7 +63,7 @@ class CollisionProfileTests(unittest.TestCase):
         edit = next(m for m in remote if m['name'] == 'blueprint.edit')
         items = edit['arguments_schema']['properties']['operations']['items']
         items['anyOf'] = [v for v in items['anyOf'] if v['properties']['operation']['const'] != 'set_collision_profile']
-        from unreal_harness.action_contract import CONTRACT_VERSION
+        from unreal_harness.unreal.contracts.action_contract import CONTRACT_VERSION
         data = {'actions': remote, 'contract_fingerprint': 'old', 'contract_version': CONTRACT_VERSION}
         catalog, schemas = runtime_catalog({'contract_fingerprint': 'old'}, names, lambda: {
             'success': True, 'commands': [{'id': 'describe', 'success': True, 'data': data}]})

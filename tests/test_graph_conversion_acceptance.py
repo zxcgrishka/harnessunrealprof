@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.acceptance import evaluate_criteria
+from unreal_harness.verification.acceptance import evaluate_criteria
 
 
 class GraphConversionAcceptanceTests(unittest.TestCase):

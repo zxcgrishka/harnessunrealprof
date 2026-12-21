@@ -1,8 +1,8 @@
 import unittest
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.catalog_budget import CatalogBudgetError, catalog_cost, catalog_limit, select_catalog
-from unreal_harness.model_profile import profile
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.context.catalog_budget import CatalogBudgetError, catalog_cost, catalog_limit, select_catalog
+from unreal_harness.providers.profile import profile
 
 
 class CatalogBudgetTests(unittest.TestCase):

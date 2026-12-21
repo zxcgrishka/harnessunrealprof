@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from scripts import install
 from unreal_harness.cli import main, make_parser, _human_summary
-from unreal_harness.health import diagnose, summarize
-from unreal_harness.providers import list_models, ProviderError
+from unreal_harness.diagnostics.health import diagnose, summarize
+from unreal_harness.unreal.planner import list_models, ProviderError
 
 
 class HealthTests(unittest.TestCase):
@@ -161,7 +161,7 @@ class HealthTests(unittest.TestCase):
             project = self.install_project(root)
             # Advance the transport clock only while waiting for the response.
             # A slow filesystem must not expire the deadline before publication.
-            with patch("unreal_harness.execution.time") as clock:
+            with patch("unreal_harness.execution.transport.time") as clock:
                 clock.monotonic.return_value = 0.0
                 def advance(seconds):
                     clock.monotonic.return_value += seconds
@@ -197,7 +197,7 @@ class HealthTests(unittest.TestCase):
             server.server_close()
 
     def test_models_rejects_malformed_response(self):
-        with patch("unreal_harness.providers.urlopen", return_value=io.BytesIO(b'{"data":[{}]}')):
+        with patch("unreal_harness.providers.transport.urlopen", return_value=io.BytesIO(b'{"data":[{}]}')):
             with self.assertRaisesRegex(ProviderError, "model IDs"):
                 list_models()
 

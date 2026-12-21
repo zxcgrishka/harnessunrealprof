@@ -6,8 +6,8 @@ import types
 import unittest
 from unittest.mock import Mock
 
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.action_contract import validate_document
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.contracts.action_contract import validate_document
 
 
 class MultiviewTests(unittest.TestCase):

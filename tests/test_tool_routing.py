@@ -2,10 +2,10 @@ import json
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.control import preferred_actions, resolve_selection
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.contracts.catalog import preferred_actions, resolve_selection
 from unreal_harness.policy import read_catalog
-from unreal_harness.providers import OpenAICompatiblePlanner, PlanningFailure
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, PlanningFailure
 
 
 def response(names):

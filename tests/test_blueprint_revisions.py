@@ -1,11 +1,11 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from unreal_harness import work_plan
-from unreal_harness.action_contract import validate_arguments
-from unreal_harness.control import command_key, completed_mutations
-from unreal_harness.requirements import pending_blueprint_compiles
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.planning import work_plan
+from unreal_harness.unreal.contracts.action_contract import validate_arguments
+from unreal_harness.unreal.contracts.identity import command_key, completed_mutations
+from unreal_harness.verification.requirements import pending_blueprint_compiles
+from unreal_harness.session.agent import TaskAgent
 from test_task_agent import Planner, World, RESEARCH, FINISH, act, command
 
 
@@ -130,7 +130,7 @@ class RevisionTests(unittest.TestCase):
         planner = Planner([RESEARCH, act(ADD['action'], ADD['arguments']), FINISH], [CHECK])
         approvals = []
         agent = TaskAgent(world, planner, permissions='review', approve=lambda p: approvals.append(p) or True)
-        with patch('unreal_harness.reopen.verify_saved_state', return_value={
+        with patch('unreal_harness.verification.reopen.verify_saved_state', return_value={
                 'success': True, 'checks': [], 'result': {'commands': []}}):
             report = agent.run('Edit the Blueprint, compile and save')
         self.assertTrue(report['success'], report.get('error'))

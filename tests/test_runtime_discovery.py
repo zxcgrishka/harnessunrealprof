@@ -3,8 +3,8 @@ import re
 import types
 import unittest
 from pathlib import Path
-from unreal_harness.action_contract import validate_arguments, check, RESULT_SCHEMAS
-from unreal_harness.comparisons import result_field
+from unreal_harness.unreal.contracts.action_contract import validate_arguments, check, RESULT_SCHEMAS
+from unreal_harness.verification.predicates import result_field
 
 
 EXECUTOR = Path(__file__).resolve().parents[1] / 'templates/unreal-project/Content/Python/execute_actions.py'

@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.action_contract import ACTION_METADATA, ActionValidationError, describe_contract, validate_document
-from unreal_harness.agent import AgentRun
-from unreal_harness.execution import FileExecutionTransport, UnrealExecutionError
-from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError
-from unreal_harness.verification import build_verification, evaluate_verification
+from unreal_harness.unreal.contracts.action_contract import ACTION_METADATA, ActionValidationError, describe_contract, validate_document
+from unreal_harness.execution.single_pass import AgentRun
+from unreal_harness.execution.transport import FileExecutionTransport, UnrealExecutionError
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, ProviderError
+from unreal_harness.verification.checks import build_verification, evaluate_verification
 
 ROOT = Path(__file__).resolve().parents[1]
 

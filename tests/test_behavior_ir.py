@@ -1,8 +1,8 @@
 import copy
 import unittest
 
-from unreal_harness.behavior_ir import compile_behavior, update_bindings
-from unreal_harness.action_contract import describe_contract
+from unreal_harness.unreal.blueprint.behavior_ir import compile_behavior, update_bindings
+from unreal_harness.unreal.contracts.action_contract import describe_contract
 
 
 def pin(name, direction, category='exec', **kwargs):

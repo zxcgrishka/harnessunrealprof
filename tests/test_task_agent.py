@@ -6,11 +6,11 @@ from collections import deque
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.acceptance import evaluate_criteria
-from unreal_harness.execution import UnrealExecutionError
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.action_contract import describe_contract
+from unreal_harness.verification.acceptance import evaluate_criteria
+from unreal_harness.execution.transport import UnrealExecutionError
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.unreal.contracts.action_contract import describe_contract
 
 
 def command(action, arguments=None, ident="step"):
@@ -79,8 +79,8 @@ class World:
 
 class TaskAgentTests(unittest.TestCase):
     def test_runtime_change_restarts_discovery_without_erasing_audit(self):
-        from unreal_harness.action_contract import CONTRACT_FINGERPRINT
-        from unreal_harness.task_store import load_task
+        from unreal_harness.unreal.contracts.action_contract import CONTRACT_FINGERPRINT
+        from unreal_harness.session.store import load_task
         class VersionedWorld(World):
             def submit(self, document, **kwargs):
                 result = super().submit(document, **kwargs)
@@ -96,7 +96,7 @@ class TaskAgentTests(unittest.TestCase):
             root = Path(tmp)
             world = VersionedWorld(root)
             world.fingerprint = 'old'
-            with patch('unreal_harness.compatibility.CONTRACT_FINGERPRINT', 'old'):
+            with patch('unreal_harness.unreal.contracts.compatibility.CONTRACT_FINGERPRINT', 'old'):
                 first = TaskAgent(world, Stop([RESEARCH])).run('Create a folder')
             world.fingerprint = CONTRACT_FINGERPRINT
             self.assertEqual(first['phase'], 'unsupported')
@@ -362,7 +362,7 @@ class TaskAgentTests(unittest.TestCase):
                 return super().prepare_task(task, context)
         clock = [100]
         world = World()
-        with patch("unreal_harness.task_agent.time.monotonic", side_effect=lambda: clock[0]):
+        with patch("unreal_harness.session.agent.time.monotonic", side_effect=lambda: clock[0]):
             result = TaskAgent(world, SlowPlanner([RESEARCH, CREATE]), task_timeout=5).run("create")
         self.assertFalse(result["success"])
         self.assertIn("time budget", result["error"])

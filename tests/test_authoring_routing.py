@@ -2,12 +2,12 @@ import json
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.authoring_tools import tool_requirements
-from unreal_harness.decision_review import review_stop
-from unreal_harness.model_profile import DEFAULTS, profile
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.blueprint.tools import tool_requirements
+from unreal_harness.planning.decision_review import review_stop
+from unreal_harness.providers.profile import DEFAULTS, profile
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.session.agent import TaskAgent
 from test_authoring_tools import observation, criterion
 from test_authoring_milestones import lookups
 from test_guidance import help_step, response

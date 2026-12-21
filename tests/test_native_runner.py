@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from scripts.run_ue_benchmark import run_native, classify
 from scripts.run_ue_smoke_test import main as smoke_main
-from unreal_harness.execution import FileExecutionTransport, UnrealExecutionError, commandlet_session
+from unreal_harness.execution.transport import FileExecutionTransport, UnrealExecutionError, commandlet_session
 
 
 class NativeRunnerTests(unittest.TestCase):

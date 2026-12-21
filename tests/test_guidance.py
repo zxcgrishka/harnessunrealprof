@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.action_contract import describe_contract, validate_document
-from unreal_harness.guidance import GUIDE, enrich_catalog, tool_help, examples_for, execution_feedback
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task
+from unreal_harness.unreal.contracts.action_contract import describe_contract, validate_document
+from unreal_harness.unreal.guidance import GUIDE, enrich_catalog, tool_help, examples_for, execution_feedback
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA
 
 

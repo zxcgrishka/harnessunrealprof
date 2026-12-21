@@ -1,7 +1,7 @@
 import unittest
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.control import resolve_selection
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.contracts.catalog import resolve_selection
 from unreal_harness.policy import read_catalog
 
 

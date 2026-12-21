@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.play_readiness import play_guidance
+from unreal_harness.unreal.gameplay.readiness import play_guidance
 
 
 def command(steps, world='/Game/Lab'):

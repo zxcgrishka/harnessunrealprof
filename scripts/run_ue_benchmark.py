@@ -54,7 +54,7 @@ def dry_run(document):
     if len({c.get("id") for c in commands}) != len(commands) or any(not c.get("id") for c in commands):
         return {"success": False, "errors": [{"code": "invalid_command_id"}]}
     sys.path.insert(0, str(ROOT))
-    from unreal_harness.action_contract import validate_document, ActionValidationError
+    from unreal_harness.unreal.contracts.action_contract import validate_document, ActionValidationError
     try:
         validate_document(document)
     except ActionValidationError as error:
@@ -64,7 +64,7 @@ def dry_run(document):
 
 def run_native(document, project, editor):
     sys.path.insert(0, str(ROOT))
-    from unreal_harness.execution import commandlet_session
+    from unreal_harness.execution.transport import commandlet_session
     with commandlet_session(Path(project).resolve().parent):
         return _run_native(document, project, editor)
 

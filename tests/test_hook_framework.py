@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA
 from unreal_harness.hooks import Hooks, HookError, EVENT_REGISTRY
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.session.agent import TaskAgent
 
 
 def entry(event, name=None, **fields):
@@ -93,7 +93,7 @@ class HookFrameworkTests(unittest.TestCase):
         hooks = Hooks([entry(event) for event in events])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with patch('unreal_harness.hooks._receipt_dir', return_value=root / 'receipts'), \
+            with patch('unreal_harness.hooks.approval._receipt_dir', return_value=root / 'receipts'), \
                     patch.object(hooks, '_execute', return_value={}) as execute:
                 result = TaskAgent(World(root / 'project'), Planner([RESEARCH, CREATE, FINISH]), hooks=hooks).run('create /Game/Target')
         self.assertTrue(result['success'], result)
@@ -102,8 +102,8 @@ class HookFrameworkTests(unittest.TestCase):
         self.assertEqual(fired.count('memory_write'), 1)
 
     def test_memory_summary_veto_keeps_audit_and_does_not_store_success(self):
-        from unreal_harness.memory import ProjectMemory
-        from unreal_harness.task_store import load_task
+        from unreal_harness.memory.store import ProjectMemory
+        from unreal_harness.session.store import load_task
         hooks = Hooks([entry('memory_write')])
         stored = []
         save = ProjectMemory.save
@@ -112,7 +112,7 @@ class HookFrameworkTests(unittest.TestCase):
             return save(memory, state, **options)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with patch('unreal_harness.hooks._receipt_dir', return_value=root / 'receipts'), \
+            with patch('unreal_harness.hooks.approval._receipt_dir', return_value=root / 'receipts'), \
                     patch.object(hooks, '_execute', return_value={'allow': False, 'reason': 'summary denied'}), \
                     patch.object(ProjectMemory, 'save', capture):
                 result = TaskAgent(World(root / 'project'), Planner([RESEARCH, CREATE, FINISH]), hooks=hooks).run('create /Game/Target')

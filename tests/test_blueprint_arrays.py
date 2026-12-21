@@ -3,9 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from test_runtime_discovery import functions
-from unreal_harness import action_contract as contract
-from unreal_harness.compatibility import runtime_catalog, validate_runtime_commands
-from unreal_harness.providers import runtime_interfaces
+from unreal_harness.unreal.contracts import action_contract as contract
+from unreal_harness.unreal.contracts.compatibility import runtime_catalog, validate_runtime_commands
+from unreal_harness.unreal.planner import runtime_interfaces
 
 
 class BlueprintArrayTests(unittest.TestCase):

@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'templates/unreal-project/Content/Python'))
-sys.path.insert(0, str(Path(__file__).parents[1] / 'unreal_harness'))
+sys.path.insert(0, str(Path(__file__).parents[1] / 'unreal_harness/unreal/contracts'))
 from mcp_proxy import MCPProxy
 
 

@@ -2,9 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.session.agent import TaskAgent
 from unreal_harness.subagents import stage_executor
-from unreal_harness.model_routing import Ledger
+from unreal_harness.providers.routing import Ledger
 from test_prompt_plan import World
 from test_goal_behavior import GoalPlanner
 
@@ -22,7 +22,7 @@ class SubagentLayerTests(unittest.TestCase):
             parent.team_session = object()
             parent.history = [dict(secret='parent observations')]
             parent.external_tools = object()
-            with patch('unreal_harness.model_routing.worker', return_value=child_planner):
+            with patch('unreal_harness.providers.routing.worker', return_value=child_planner):
                 child = stage_executor(parent, 'author', 'builder')
             self.assertIs(child.transport, parent.transport)
             self.assertIs(child.planner.ledger, planner.ledger)
@@ -39,12 +39,12 @@ class SubagentLayerTests(unittest.TestCase):
                 stage_executor(child, 'author', 'builder')
 
     def test_review_compatibility_exports(self):
-        from unreal_harness.delegation import review_snapshot
+        from unreal_harness.subagents import review_snapshot
         from unreal_harness.subagents import review_snapshot as layered
         self.assertIs(review_snapshot, layered)
 
     def test_stage_workers_have_separate_persisted_traces(self):
-        from unreal_harness.prompt_plan import run_prompt
+        from unreal_harness.planning.prompt_plan import run_prompt
         with tempfile.TemporaryDirectory() as directory:
             planner = GoalPlanner(first_blocked=False)
             planner.profile = dict(worker_models={'author': 'builder'})
@@ -53,7 +53,7 @@ class SubagentLayerTests(unittest.TestCase):
             child = GoalPlanner(first_blocked=False)
             events = []
             parent = TaskAgent(World(Path(directory)), planner, progress_callback=events.append)
-            with patch('unreal_harness.model_routing.worker', return_value=child):
+            with patch('unreal_harness.providers.routing.worker', return_value=child):
                 result = run_prompt(parent, 'Create both folders')
             self.assertTrue(result['success'], result.get('error'))
             ids = {e['task_id'] for e in events if e.get('kind') == 'host_build'}

@@ -7,12 +7,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.action_contract import expand_document_recipes, is_mutating
-from unreal_harness.execution import FileExecutionTransport
+from unreal_harness.unreal.contracts.action_contract import expand_document_recipes, is_mutating
+from unreal_harness.execution.transport import FileExecutionTransport
 from unreal_harness.hooks import Hooks
-from unreal_harness.providers import OpenAICompatiblePlanner, PlanningFailure
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import project_root
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, PlanningFailure
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.paths import project_root
 
 
 class ReadOnlyTransport(FileExecutionTransport):

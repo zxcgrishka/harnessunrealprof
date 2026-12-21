@@ -32,11 +32,11 @@
 Сохраните конфигурацию оператора отдельно от проекта. Поля `scope`, `resource` и `revoke_endpoint` необязательны. Windows использует DPAPI. На других ОС нужна дополнительная зависимость `keyring` из группы `oauth` и поддерживаемое хранилище ОС.
 
 ~~~powershell
-python -m unreal_harness.oauth login work --provider C:/Config/provider.json
-python -m unreal_harness.oauth list
+python -m unreal_harness.providers.oauth login work --provider C:/Config/provider.json
+python -m unreal_harness.providers.oauth list
 ~~~
 
-Выберите тот же API и разрешённую модель, очистите введённый вручную ключ через `/key` и задайте `/profile oauth_account "work"`. Для прямого запуска можно добавить `--model-profile '{"oauth_account":"work"}'`. При истечении срока токена клиент запрашивает обновление. После HTTP 401 допускается одна повторная авторизация через refresh token. Для выхода выполните `python -m unreal_harness.oauth logout work` и `/profile oauth_account null`. Удаление локальной записи работает и без адреса удалённого отзыва.
+Выберите тот же API и разрешённую модель, очистите введённый вручную ключ через `/key` и задайте `/profile oauth_account "work"`. Для прямого запуска можно добавить `--model-profile '{"oauth_account":"work"}'`. При истечении срока токена клиент запрашивает обновление. После HTTP 401 допускается одна повторная авторизация через refresh token. Для выхода выполните `python -m unreal_harness.providers.oauth logout work` и `/profile oauth_account null`. Удаление локальной записи работает и без адреса удалённого отзыва.
 
 ## Несколько рецензентов
 

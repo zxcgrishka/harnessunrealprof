@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH
 from unreal_harness.hooks import Hooks, HookError
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task
 
 
 class HookTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class HookTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "project"
         self.root.mkdir()
-        receipts = patch("unreal_harness.hooks._receipt_dir", return_value=Path(self.temp.name) / "receipts")
+        receipts = patch("unreal_harness.hooks.approval._receipt_dir", return_value=Path(self.temp.name) / "receipts")
         receipts.start()
         self.addCleanup(receipts.stop)
         self.world = World(self.root)

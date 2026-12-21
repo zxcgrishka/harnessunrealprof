@@ -1,7 +1,7 @@
 """Read and validate skill documents and their bounded references."""
 import re
 import hashlib
-from ..observability import redact
+from ..diagnostics.observability import redact
 from .types import NAME, LISTS, Skill
 
 def _header(stream):

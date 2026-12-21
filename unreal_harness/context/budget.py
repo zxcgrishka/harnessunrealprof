@@ -1,7 +1,7 @@
 """Request budgets and content-free diagnostics."""
 import copy
 from dataclasses import dataclass
-from ..observability import estimate_tokens
+from ..diagnostics.observability import estimate_tokens
 
 def context_limits(profile):
     window = min(profile['context_budget'], profile.get('server_context') or profile['context_budget'])

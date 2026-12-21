@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.progress_guard import ProgressGuard
+from unreal_harness.recovery.progress_guard import ProgressGuard
 
 
 def edit(identifier='write', target='/Game/BP_Device'):

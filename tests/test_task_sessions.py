@@ -5,11 +5,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_task_agent import World, Planner, RESEARCH, CREATE, FINISH, CRITERIA, act
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task, list_tasks
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task, list_tasks
 from unreal_harness.cli import make_parser, main
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.action_contract import describe_contract
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.unreal.contracts.action_contract import describe_contract
 
 
 class SessionTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class SessionTests(unittest.TestCase):
         original = self.stopped()
         database = self.root / "Saved/HarnessMemory/memory.sqlite3"
         database.write_bytes(b"invalid sqlite database")
-        with self.assertLogs("unreal_harness.task_store", level="WARNING") as logs:
+        with self.assertLogs("unreal_harness.session.store", level="WARNING") as logs:
             tasks = list_tasks(self.root)
         self.assertIn("SQLite", logs.output[0])
         self.assertEqual([task["task_id"] for task in tasks], [original["task_id"]])
@@ -198,7 +198,7 @@ class SessionTests(unittest.TestCase):
 
     def test_provider_includes_previous_task_in_both_requests(self):
         from unittest.mock import patch
-        from unreal_harness.observability import summarize_previous_task
+        from unreal_harness.diagnostics.observability import summarize_previous_task
         context = {"action_catalog": describe_contract(["content.list"]), "phase": "research", "criteria": [],
                    "history": [], "steps_remaining": 8, "read_only": True,
                    "previous_task": {"task": "inspect /Game/Target", "history": []}}

@@ -10,9 +10,9 @@ from urllib.error import URLError
 from unittest.mock import patch
 
 from test_task_agent import World, RESEARCH, CREATE, FINISH, CRITERIA
-from unreal_harness.providers import OpenAICompatiblePlanner, ProviderError
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.task_store import load_task
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, ProviderError
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.session.store import load_task
 
 
 class ProtocolLifecycleTests(unittest.TestCase):

@@ -54,7 +54,7 @@ RESULT_FILE = os.path.join(SCRIPT_DIR, "result.json")
 # Load the same contract file used by the host CLI, without module-cache drift.
 _contract_path = os.path.join(SCRIPT_DIR, "action_contract.py")
 if not os.path.isfile(_contract_path):
-    _contract_path = os.path.abspath(os.path.join(SCRIPT_DIR, "../../../../unreal_harness/action_contract.py"))
+    _contract_path = os.path.abspath(os.path.join(SCRIPT_DIR, "../../../../unreal_harness/unreal/contracts/action_contract.py"))
 _CONTRACT = runpy.run_path(_contract_path)
 ActionValidationError = _CONTRACT["ActionValidationError"]
 validate_action_arguments = _CONTRACT["validate_arguments"]

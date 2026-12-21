@@ -3,7 +3,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 import test_executor_contract
-from unreal_harness.action_contract import validate_document
+from unreal_harness.unreal.contracts.action_contract import validate_document
 from unreal_harness.cli import delete_actor
 from unreal_harness.policy import missing_explicit_capability
 

@@ -3,7 +3,7 @@ from pathlib import Path
 import types
 import unittest
 
-from unreal_harness.action_contract import validate_document
+from unreal_harness.unreal.contracts.action_contract import validate_document
 
 
 class AutosaveRevisionTests(unittest.TestCase):

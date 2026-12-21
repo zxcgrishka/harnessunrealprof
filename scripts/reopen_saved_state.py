@@ -5,8 +5,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from unreal_harness.reopen import verify_saved_state
-from unreal_harness.task_store import load_task
+from unreal_harness.verification.reopen import verify_saved_state
+from unreal_harness.session.store import load_task
 
 
 def main():

@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.task_evidence import format_evidence, task_evidence
+from unreal_harness.diagnostics.evidence import format_evidence, task_evidence
 
 
 class TaskEvidenceTests(unittest.TestCase):

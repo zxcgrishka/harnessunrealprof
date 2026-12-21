@@ -13,15 +13,15 @@ from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unreal_harness.evaluation import load_suite, render, score, quality_metrics
+from unreal_harness.diagnostics.evaluation import load_suite, render, score, quality_metrics
 from unreal_harness.hooks import Hooks
-from unreal_harness.execution import FileExecutionTransport, commandlet_session, validate_response
-from unreal_harness.acceptance import evaluate_criteria
-from unreal_harness.health import inspect_project
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.guidance import GUIDE_VERSION
-from unreal_harness.action_contract import expand_document_recipes, is_mutating
+from unreal_harness.execution.transport import FileExecutionTransport, commandlet_session, validate_response
+from unreal_harness.verification.acceptance import evaluate_criteria
+from unreal_harness.diagnostics.health import inspect_project
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.guidance import GUIDE_VERSION
+from unreal_harness.unreal.contracts.action_contract import expand_document_recipes, is_mutating
 from scripts.create_smoke_project import create_project
 from scripts.run_ue_smoke_test import resolve_editor
 
@@ -258,10 +258,10 @@ def run_cases(args, suite):
                             raise RuntimeError("Evaluation setup failed; see " + str(setup.get("audit_path")))
                     transport.fault_armed = bool(case.get('inject_known_failure'))
                     transport.deny_mutations = case.get('expected') == 'unsupported'
-                    from unreal_harness.model_routing import Ledger
+                    from unreal_harness.providers.routing import Ledger
                     planner.ledger = Ledger()
                     if planned:
-                        from unreal_harness.prompt_plan import run_prompt
+                        from unreal_harness.planning.prompt_plan import run_prompt
                         result = run_prompt(agent, case['task'], read_only=case.get('read_only', False))
                     else:
                         result = agent.run(case["task"], read_only=case.get("read_only", False))

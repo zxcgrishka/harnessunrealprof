@@ -3,7 +3,7 @@ import json
 import unittest
 
 from unreal_harness.context import ContextManager, deduplicate_context
-from unreal_harness.model_profile import profile
+from unreal_harness.providers.profile import profile
 
 
 class ContextDeduplicationTests(unittest.TestCase):

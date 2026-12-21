@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from unreal_harness.providers import compact_observations, recent_observations
+from unreal_harness.unreal.planner import compact_observations, recent_observations
 
 
 class GraphContextTests(unittest.TestCase):

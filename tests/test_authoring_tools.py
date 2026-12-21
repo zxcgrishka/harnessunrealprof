@@ -1,8 +1,8 @@
 import copy
 import unittest
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.authoring_tools import tool_requirements
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.blueprint.tools import tool_requirements
 
 
 def criterion(ident, action, target):

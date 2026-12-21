@@ -1,7 +1,7 @@
 import unittest
 
 from test_task_agent import Planner, World, RESEARCH, CREATE, FINISH, act
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.session.agent import TaskAgent
 
 
 class ReadExecutionCostTests(unittest.TestCase):

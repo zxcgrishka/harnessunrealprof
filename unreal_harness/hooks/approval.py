@@ -12,7 +12,6 @@ def _receipt_dir():
 
 def _receipt(project, task_id):
     root = Path(project).resolve()
-    from . import _receipt_dir
     directory = _receipt_dir().resolve()
     if directory.is_relative_to(root):
         raise HookError("Hook receipts must be outside the Unreal project")

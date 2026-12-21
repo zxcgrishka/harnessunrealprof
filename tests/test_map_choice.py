@@ -2,9 +2,9 @@ import json
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.fast_path import coverage_errors
-from unreal_harness.providers import OpenAICompatiblePlanner
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.recipes import coverage_errors
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 
 
 WORLD = '/Game/Example/Studio.Studio'

@@ -5,7 +5,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.reopen import _inventory, verify_saved_state
+from unreal_harness.verification.reopen import _inventory, verify_saved_state
 
 
 class ReopenTests(unittest.TestCase):
@@ -40,8 +40,8 @@ class ReopenTests(unittest.TestCase):
         self.assertEqual(_inventory(alias), _inventory(self.root.resolve()))
 
     def test_fresh_process_reads_clone_and_preserves_live_mailbox(self):
-        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                patch('unreal_harness.reopen.subprocess.run', side_effect=self.run_child):
+        with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.verification.reopen.subprocess.run', side_effect=self.run_child):
             result = verify_saved_state(self.root, self.criteria)
         self.assertTrue(result['success'], result)
         self.assertEqual((self.root / 'Content/Python/actions.json').read_text(), 'live actions')
@@ -52,8 +52,8 @@ class ReopenTests(unittest.TestCase):
             value = self.run_child(args, **kwargs)
             (self.root / 'Content/other.uasset').write_bytes(b'new revision')
             return value
-        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
+        with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.verification.reopen.subprocess.run', side_effect=execute):
             result = verify_saved_state(self.root, self.criteria)
         self.assertFalse(result['success'])
         self.assertIn('changed', result['error'])
@@ -68,8 +68,8 @@ class ReopenTests(unittest.TestCase):
                 'LogInit: unrelated\n' + error + '\nLogInit: Display: ' + error +
                 '\nLogPython: Error: Bearer sensitive-token\n', encoding='utf8')
             return types.SimpleNamespace(returncode=1)
-        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
+        with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.verification.reopen.subprocess.run', side_effect=execute):
             result = verify_saved_state(self.root, self.criteria)
         self.assertFalse(result['success'])
         self.assertIn('exit code 1', result['error'])
@@ -80,8 +80,8 @@ class ReopenTests(unittest.TestCase):
     def test_no_mutations_or_unknown_map_are_dispatched(self):
         for action, args in [('project.save', {}), ('level.inspect', {})]:
             criteria = [dict(self.criteria[0], command={'id': 'check', 'action': action, 'arguments': args})]
-            with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                    patch('unreal_harness.reopen.subprocess.run') as run:
+            with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                    patch('unreal_harness.verification.reopen.subprocess.run') as run:
                 self.assertFalse(verify_saved_state(self.root, criteria)['success'])
                 run.assert_not_called()
 
@@ -93,8 +93,8 @@ class ReopenTests(unittest.TestCase):
             data['run_id'] = 'unrelated'
             path.write_text(json.dumps(data))
             return result
-        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
+        with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.verification.reopen.subprocess.run', side_effect=execute):
             self.assertFalse(verify_saved_state(self.root, self.criteria)['success'])
 
     def test_gameplay_readback_reopens_switched_world(self):
@@ -109,8 +109,8 @@ class ReopenTests(unittest.TestCase):
             self.assertNotIn('/Game/Old', source)
             self.assertIn('levels.load_level(target)', source)
             return self.run_child(args, **kwargs)
-        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                patch('unreal_harness.reopen.subprocess.run', side_effect=execute) as child:
+        with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.verification.reopen.subprocess.run', side_effect=execute) as child:
             verify_saved_state(self.root, criteria, history)
         child.assert_called_once()
 
@@ -123,8 +123,8 @@ class ReopenTests(unittest.TestCase):
                 script = Path(next(a[len('-script='):] for a in args if a.startswith('-script=')))
                 self.assertIn('/Game/Maps/Test', script.read_text(encoding='utf8'))
                 return self.run_child(args, **kwargs)
-            with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                    patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
+            with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                    patch('unreal_harness.verification.reopen.subprocess.run', side_effect=execute):
                 verify_saved_state(self.root, criteria, history)
 
     def test_snapshot_keeps_proxy_and_omits_mailbox(self):
@@ -138,8 +138,8 @@ class ReopenTests(unittest.TestCase):
             for name in ('result.json', 'harness.pending.json'):
                 self.assertFalse((clone / name).exists())
             return self.run_child(args, **kwargs)
-        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
+        with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.verification.reopen.subprocess.run', side_effect=execute):
             self.assertTrue(verify_saved_state(self.root, self.criteria)['success'])
 
     def test_shared_blueprint_probe_gets_distinct_command_ids(self):
@@ -152,13 +152,13 @@ class ReopenTests(unittest.TestCase):
                 'changed_objects': [], 'commands': [{'id': c['id'], 'success': True, 'data': {'exists_on_disk': True}}
                                                    for c in doc['commands']]}))
             return types.SimpleNamespace(returncode=0)
-        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
+        with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.verification.reopen.subprocess.run', side_effect=execute):
             self.assertTrue(verify_saved_state(self.root, criteria)['success'])
 
     def test_project_modules_and_host_probes_above_model_limit(self):
-        from unreal_harness.acceptance import validate_criteria
-        from unreal_harness.action_contract import ACTION_METADATA
+        from unreal_harness.verification.acceptance import validate_criteria
+        from unreal_harness.unreal.contracts.action_contract import ACTION_METADATA
         for relative in ('Binaries/Win64/UnrealEditor-Test.dll', 'Source/Test/Test.Build.cs'):
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -178,6 +178,6 @@ class ReopenTests(unittest.TestCase):
                 'changed_objects': [], 'commands': [{'id': c['id'], 'success': True, 'data': {'exists_on_disk': True}}
                                                    for c in doc['commands']]}))
             return types.SimpleNamespace(returncode=0)
-        with patch('unreal_harness.reopen._editor', return_value=Path('Editor')), \
-                patch('unreal_harness.reopen.subprocess.run', side_effect=execute):
+        with patch('unreal_harness.verification.reopen._editor', return_value=Path('Editor')), \
+                patch('unreal_harness.verification.reopen.subprocess.run', side_effect=execute):
             self.assertTrue(verify_saved_state(self.root, criteria)['success'])

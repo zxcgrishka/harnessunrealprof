@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.wasm_tools import ToolError, run, register, dispatch, MAX_JSON
+from unreal_harness.tools.wasm import ToolError, run, register, dispatch, MAX_JSON
 
 ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = ROOT / 'examples/wasm/identity.wat'

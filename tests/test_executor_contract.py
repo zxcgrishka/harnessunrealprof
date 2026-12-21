@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.action_contract import CONTRACT_FINGERPRINT
+from unreal_harness.unreal.contracts.action_contract import CONTRACT_FINGERPRINT
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -515,8 +515,8 @@ class ExecutorContractTests(unittest.TestCase):
 
     def test_iterative_agent_uses_real_executor_for_research_and_acceptance(self):
         from unittest.mock import patch
-        from unreal_harness.task_agent import TaskAgent
-        from unreal_harness.providers import OpenAICompatiblePlanner
+        from unreal_harness.session.agent import TaskAgent
+        from unreal_harness.unreal.planner import OpenAICompatiblePlanner
         folders = {"/Game"}
         class Transaction:
             def __init__(self, title): pass
@@ -633,8 +633,8 @@ class ExecutorContractTests(unittest.TestCase):
 
     def test_agent_model_repair_execute_and_read_back_using_real_executor(self):
         from unittest.mock import patch
-        from unreal_harness.agent import AgentRun
-        from unreal_harness.providers import OpenAICompatiblePlanner
+        from unreal_harness.execution.single_pass import AgentRun
+        from unreal_harness.unreal.planner import OpenAICompatiblePlanner
         folders = set()
         class Transaction:
             def __init__(self, title): pass
@@ -665,7 +665,7 @@ class ExecutorContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="unreal-codex-executor-") as directory:
             root = Path(directory)
             shutil.copy2(EXECUTOR, root / "execute_actions.py")
-            shutil.copy2(ROOT / "unreal_harness/action_contract.py", root / "action_contract.py")
+            shutil.copy2(ROOT / "unreal_harness/unreal/contracts/action_contract.py", root / "action_contract.py")
             (root / "actions.json").write_text(json.dumps(document), encoding="utf-8")
             fake_unreal = types.ModuleType("unreal")
             fake_unreal.log = lambda message: None

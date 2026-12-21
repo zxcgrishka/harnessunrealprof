@@ -1,7 +1,7 @@
 import unittest
 
-from unreal_harness.requirements import acceptance_snapshot, persistence_errors
-from unreal_harness.task_history import format_task, interactive_result
+from unreal_harness.verification.requirements import acceptance_snapshot, persistence_errors
+from unreal_harness.session.history import format_task, interactive_result
 
 
 class SaveEvidenceTests(unittest.TestCase):

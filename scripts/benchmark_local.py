@@ -9,9 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from test_task_agent import World, CRITERIA, CREATE, FINISH, RESEARCH
-from unreal_harness.action_contract import ACTION_METADATA, CONTRACT_FINGERPRINT
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.task_agent import TaskAgent
+from unreal_harness.unreal.contracts.action_contract import ACTION_METADATA, CONTRACT_FINGERPRINT
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.session.agent import TaskAgent
 
 
 def measure():

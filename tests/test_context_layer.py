@@ -4,9 +4,9 @@ import unittest
 from unittest.mock import patch
 
 from unreal_harness.context import ContextManager, ContextBudgetExceeded
-from unreal_harness.model_profile import profile
-from unreal_harness.observability import summarize_previous_task
-from unreal_harness.providers import OpenAICompatiblePlanner, compact_observations, recent_observations
+from unreal_harness.providers.profile import profile
+from unreal_harness.diagnostics.observability import summarize_previous_task
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, compact_observations, recent_observations
 
 
 def request(context):

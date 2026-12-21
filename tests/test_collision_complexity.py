@@ -4,7 +4,7 @@ import types
 import unittest
 from pathlib import Path
 
-from unreal_harness.scene_verification import _collision_boxes
+from unreal_harness.unreal.scene.verification import _collision_boxes
 
 
 def record():

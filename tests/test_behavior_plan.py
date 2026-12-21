@@ -3,8 +3,8 @@ import io
 import unittest
 from contextlib import redirect_stdout
 
-from unreal_harness import work_plan
-from unreal_harness.interactive import show_progress
+from unreal_harness.planning import work_plan
+from unreal_harness.session.interactive import show_progress
 
 
 class BehaviorPlanTests(unittest.TestCase):

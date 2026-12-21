@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from unreal_harness.task_agent import TaskAgent
-from unreal_harness.scene_program import compile_program
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.prompt_plan import run_prompt
+from unreal_harness.session.agent import TaskAgent
+from unreal_harness.unreal.scene.program import compile_program
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.planning.prompt_plan import run_prompt
 
 
 def gallery():
@@ -74,7 +74,7 @@ class World:
 
 class ProgramTests(unittest.TestCase):
     def test_existing_actor_checked_before_build_and_again_on_readback(self):
-        from unreal_harness.scene_program import milestones, readback
+        from unreal_harness.unreal.scene.program import milestones, readback
         world = World()
         anchor = dict(label='Anchor', location=[2000, 0, 0], rotation=[0, 0, 0],
                       scale=[1, 1, 1], static_mesh='/Engine/BasicShapes/Cube.Cube')
@@ -112,7 +112,7 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual(len(compile_program(program)), 9)
 
     def test_spatial_contract_survives_unconstrained_formats_and_corrections(self):
-        from unreal_harness.scene_program import program_schema
+        from unreal_harness.unreal.scene.program import program_schema
         for mode in ('json_object', 'text'):
             with self.subTest(mode=mode):
                 planner = OpenAICompatiblePlanner(model='fixture', profile={
@@ -130,7 +130,7 @@ class ProgramTests(unittest.TestCase):
                     system = call.args[0]['messages'][0]['content']
                     contract = json.loads(system.split('Required output JSON Schema: ')[1])
                     if index < 3:
-                        from unreal_harness.provider_contract import shared_schema
+                        from unreal_harness.providers.dialect import shared_schema
                         self.assertEqual(contract, shared_schema(program_schema()))
                     else:
                         self.assertEqual(contract['required'], ['verdict', 'reason'])
@@ -247,7 +247,7 @@ class ProgramTests(unittest.TestCase):
         planner = OpenAICompatiblePlanner(model='fixture', profile={'probe_schema': False})
         selection = {'actions': ['level.create_primitive', 'level.inspect'], 'outcome': 'editor_result',
                      'spatial': True}
-        from unreal_harness.action_contract import describe_contract
+        from unreal_harness.unreal.contracts.action_contract import describe_contract
         with patch.object(planner, '_request_safe', return_value={
                 'choices': [{'message': {'content': json.dumps(selection)}}]}):
             planner.next_step('Build a gallery', {'action_catalog': describe_contract(), 'read_only': False,

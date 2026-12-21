@@ -2,8 +2,8 @@ import math
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.surface import verify_surface
-from unreal_harness.spatial_checks import _axes
+from unreal_harness.unreal.spatial.surface import verify_surface
+from unreal_harness.unreal.spatial.checks import _axes
 
 
 def box(x, y, sx, sy, top=0, yaw=0):
@@ -63,7 +63,7 @@ class SurfaceTests(unittest.TestCase):
                 verify_surface(r, {'a':box(50,0,100,20)})
 
     def test_complexity_fails_closed(self):
-        with patch('unreal_harness.surface._MAX_CLIPS', 0), self.assertRaisesRegex(ValueError,'complexity'):
+        with patch('unreal_harness.unreal.spatial.surface._MAX_CLIPS', 0), self.assertRaisesRegex(ValueError,'complexity'):
             verify_surface(rule(), {'a': box(50,0,100,20)})
 
 

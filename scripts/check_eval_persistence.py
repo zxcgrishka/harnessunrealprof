@@ -10,10 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.run_ue_smoke_test import resolve_editor
-from unreal_harness.acceptance import evaluate_criteria
-from unreal_harness.action_contract import validate_document
-from unreal_harness.evaluation import load_suite, render
-from unreal_harness.execution import validate_response
+from unreal_harness.verification.acceptance import evaluate_criteria
+from unreal_harness.unreal.contracts.action_contract import validate_document
+from unreal_harness.diagnostics.evaluation import load_suite, render
+from unreal_harness.execution.transport import validate_response
 
 ASSET_READS = {'material.inspect', 'object.inspect', 'blueprint.inspect', 'blueprint.graph.inspect'}
 

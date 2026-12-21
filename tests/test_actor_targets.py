@@ -2,10 +2,10 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.actor_targets import actor_target, actor_coverage_errors, editor_only_request
-from unreal_harness.action_contract import describe_contract
-from unreal_harness.fast_path import explicit_requirements
-from unreal_harness.providers import OpenAICompatiblePlanner, ActionSelection
+from unreal_harness.unreal.scene.actor_targets import actor_target, actor_coverage_errors, editor_only_request
+from unreal_harness.unreal.contracts.action_contract import describe_contract
+from unreal_harness.unreal.recipes import explicit_requirements
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner, ActionSelection
 
 
 class ActorTargetTests(unittest.TestCase):

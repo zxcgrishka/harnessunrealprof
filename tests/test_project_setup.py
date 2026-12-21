@@ -8,16 +8,16 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from unreal_harness import project_setup as setup
+from unreal_harness.unreal import installation as setup
 
 
 class ProjectSetupTests(unittest.TestCase):
     def test_installed_resources_extract_on_first_run_and_reject_escaping_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            module = root / "site-packages/unreal_harness/project_setup.py"
+            module = root / "site-packages/unreal_harness/unreal/installation.py"
             module.parent.mkdir(parents=True)
-            archive = module.with_name("_resources.zip")
+            archive = module.parents[1] / "_resources.zip"
             with ZipFile(archive, "w") as zipped:
                 zipped.writestr("scripts/install.py", "# installer")
             with patch.object(setup, "__file__", str(module)), patch.dict("os.environ", {"LOCALAPPDATA": str(root / "cache")}):

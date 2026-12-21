@@ -1,14 +1,14 @@
 """Unreal policy, review, native receipts and reconciliation."""
 import copy
 import uuid
-from ..action_contract import is_mutating, expand_document_recipes
-from ..execution import UnrealExecutionError, validate_response
+from ..unreal.contracts.action_contract import is_mutating, expand_document_recipes
+from ..execution.transport import UnrealExecutionError, validate_response
 from ..hooks import HookError
-from ..compatibility import validate_runtime_commands
+from ..unreal.contracts.compatibility import validate_runtime_commands
 from ..policy import authorize
 from .policy import before_call
-from ..requirements import guard_writes
-from ..dimensions import validate_dimension_plan
+from ..verification.requirements import guard_writes
+from ..unreal.spatial.dimensions import validate_dimension_plan
 
 def dispatch(agent, document, phase):
     agent._check_pause()
@@ -31,7 +31,7 @@ def dispatch(agent, document, phase):
                              max_mutations=settings.get('max_mutations'), max_reads=settings.get('max_reads'))
         guard_writes(agent.task, document['commands'], agent.history[agent.attempt_start:])
         from ..policy import forbids_play
-        from ..requirements import forbids_save
+        from ..verification.requirements import forbids_save
         original = agent.prompt_plan['task'] if agent.prompt_plan else agent.task
         if (forbids_play(original) or forbids_play(agent.task)) and any(
                 c['action'] == 'gameplay.verify_startup' for c in document['commands']):
@@ -40,7 +40,7 @@ def dispatch(agent, document, phase):
         if original != agent.task and forbids_save(original):
             guard_writes(original, document['commands'], agent.history[agent.attempt_start:])
         if agent.run_authority is not None:
-            from ..project_instructions import validate_authority
+            from ..instructions import validate_authority
             validate_authority(document, agent.run_authority)
         validate_runtime_commands(document['commands'], agent.runtime_schemas)
         if agent.auto_save and not no_save and agent.run_authority is None and not document.get('dry_run') and any(
@@ -56,7 +56,7 @@ def dispatch(agent, document, phase):
             ):
                 raise ValueError('Сохраните текущий уровень через Ctrl+S в Unreal и продолжите задачу через /resume.')
         if agent._baseline is not None:
-            from ..project_instructions import validate_write_baseline
+            from ..instructions import validate_write_baseline
             expanded = expand_document_recipes(document)[0]
             baseline = agent._review_resume_targets(expanded)
             validate_write_baseline(expanded, baseline, agent.run_authority)
@@ -73,7 +73,7 @@ def dispatch(agent, document, phase):
         raise RuntimeError("Task command budget exhausted")
     remaining = before_call(agent, document, phase)
     if not document.get('dry_run') and expanded_commands and expanded_commands[0]['action'] == 'gameplay.verify_startup':
-        from ..action_contract import play_duration
+        from ..unreal.contracts.action_contract import play_duration
         seconds = play_duration(expanded_commands[0]['arguments'].get('steps', []))
         if (seconds > 0 and hasattr(agent.transport, 'reasoning_session')
                 and seconds + 25 > min(getattr(agent.transport, 'timeout', remaining), remaining)):
@@ -107,7 +107,7 @@ def dispatch(agent, document, phase):
         agent._baseline = dict(agent._baseline, world=result['commands'][0]['data']['world'])
     agent.changed.update(result.get("changed_objects", []))
     if agent.prompt_plan and result.get('changed_objects') and not document.get('dry_run'):
-        from ..goal_execution import invalidate
+        from ..planning.goal_execution import invalidate
         invalidate(agent.prompt_plan, result['changed_objects'])
     agent._event({"kind": "unreal_response", "phase": phase, "request_id": document["run_id"], "result": result,
                  'category': None if result['success'] else 'unreal_execution'})

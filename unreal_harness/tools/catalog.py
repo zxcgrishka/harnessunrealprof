@@ -1,8 +1,8 @@
 """Compute the authoritative editor tool set from host and live capabilities."""
-from ..compatibility import runtime_catalog
-from ..guidance import enrich_catalog
+from ..unreal.contracts.compatibility import runtime_catalog
+from ..unreal.guidance import enrich_catalog
 from ..policy import read_catalog
-from ..plan_scope import permits_builtin_geometry
+from ..planning.plan_scope import permits_builtin_geometry
 
 
 def native_catalog(agent, task, capabilities, actions, read_only):

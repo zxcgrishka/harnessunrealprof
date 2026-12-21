@@ -1,8 +1,8 @@
 import unittest
 import json
 from unittest.mock import patch
-from unreal_harness.providers import OpenAICompatiblePlanner
-from unreal_harness.requirement_registry import extract_requirements, validate_bindings, record_stage, final_check
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
+from unreal_harness.planning.requirement_registry import extract_requirements, validate_bindings, record_stage, final_check
 from unreal_harness.policy import infer_read_only, requests_play_verification
 
 

@@ -1,5 +1,5 @@
 """Reconcile external side effects separately from native editor receipts."""
-from ..control import signature
+from ..security import signature
 
 
 def pending(events):

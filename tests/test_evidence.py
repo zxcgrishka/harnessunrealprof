@@ -4,11 +4,11 @@ import json
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.providers import recent_observations, compact_observations, OpenAICompatiblePlanner
-from unreal_harness.action_contract import describe_contract, validate_document
-from unreal_harness.acceptance import evaluate_criteria
-from unreal_harness.protocol import criteria_errors
-from unreal_harness.observability import summarize_previous_task
+from unreal_harness.unreal.planner import recent_observations, compact_observations, OpenAICompatiblePlanner
+from unreal_harness.unreal.contracts.action_contract import describe_contract, validate_document
+from unreal_harness.verification.acceptance import evaluate_criteria
+from unreal_harness.unreal.protocol import criteria_errors
+from unreal_harness.diagnostics.observability import summarize_previous_task
 
 
 def batch(commands, data, phase='research'):

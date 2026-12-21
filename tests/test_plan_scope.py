@@ -2,8 +2,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-from unreal_harness.plan_scope import validate_plan_scope, permits_builtin_geometry
-from unreal_harness.providers import OpenAICompatiblePlanner
+from unreal_harness.planning.plan_scope import validate_plan_scope, permits_builtin_geometry
+from unreal_harness.unreal.planner import OpenAICompatiblePlanner
 
 
 class PlanScopeTests(unittest.TestCase):
