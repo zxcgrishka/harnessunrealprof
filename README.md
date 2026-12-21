@@ -1,5 +1,7 @@
 # Unreal Harness
 
+[Архитектура агента и путь запроса от CLI до проверки в Unreal](docs/RUNTIME_ARCHITECTURE.md)
+
 [Статус 46 замечаний аудита, проверка и ограничения](docs/AUDIT_STATUS.md)
 
 - [Провайдеры, OAuth, Responses, параллельное ревью и права записи](docs/PROVIDERS_AND_TEAMS.md)
